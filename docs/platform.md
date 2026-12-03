@@ -34,4 +34,4 @@ Plugin modules (`NEXUS_PLUGIN_DIR`, entry point group, refused if the directory 
 | Real root / sudo elevation | **NOT tested**: sandbox has no root and sudo is blocked. Command shape and approval logic tested with fakes |
 | Tool install | Plan and approval logic tested; no package was actually installed |
 | Windows / macOS | Not tested |
-| Dashboard pages for platform | Not built; API and CLI only |
+| Dashboard pages (Tools, Modules, Module runs, Privilege) | Built; checked by headless Chrome screenshots (AR + EN), no automated UI tests |

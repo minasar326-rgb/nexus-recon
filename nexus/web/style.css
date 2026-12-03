@@ -175,3 +175,8 @@ background:repeating-radial-gradient(circle,transparent 0 49px,rgba(232,184,74,.
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media(max-width:900px){.auth{grid-template-columns:1fr}.hero{display:none}}
 @media(max-width:800px){.layout{flex-direction:column}.side{width:auto;height:auto;position:static;padding:10px}.nav{display:flex;overflow-x:auto;gap:4px}.nav a{white-space:nowrap}.nav a.on::before{display:none}.sidefoot{display:none}.kv{grid-template-columns:1fr}.page{padding:16px}.top{padding:10px 14px}.g2{grid-template-columns:1fr}}
+
+.b-awaiting_approval,.b-expired{--c:var(--gold)}.b-cancelled,.b-timeout,.b-refused,.b-denied{--c:var(--critical)}.b-used{--c:var(--ok)}
+.chip{font-size:11.5px}pre.code{direction:ltr;text-align:left;overflow-x:auto;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:10px;padding:10px;font:12px/1.5 "JetBrains Mono",monospace;margin:8px 0;white-space:pre-wrap;word-break:break-all}
+details.card summary{cursor:pointer;display:flex;gap:10px;align-items:center}.card.tool .kv code{word-break:break-all}
+code{unicode-bidi:isolate;direction:ltr;display:inline-block}
