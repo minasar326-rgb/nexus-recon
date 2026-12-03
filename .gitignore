@@ -5,3 +5,8 @@ __pycache__/
 .coverage
 *.json.bak
 .env
+.nexus_secret
+nexus.db
+*.db-wal
+*.db-shm
+*.egg-info/

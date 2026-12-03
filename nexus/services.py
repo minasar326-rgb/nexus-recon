@@ -40,6 +40,7 @@ PERMISSIONS = {
     "audit.view": "Read audit logs",
     "report.export": "Export reports",
     "findings.review": "Review findings (false positive / accepted risk)",
+    "privilege.approve": "Approve or deny elevated (root/sudo) operations",
 }
 # Matrix from the specification (Admin / Analyst / Auditor / Viewer)
 ROLES = {

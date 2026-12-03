@@ -817,6 +817,9 @@ def create_app(settings: Settings | None = None, start_workers: bool = True) -> 
         from .. import reports as rep
         return rep.verify(s, st.secret, body.report_id, body.sha256.lower())
 
+    from .platform import mount_platform
+    mount_platform(app, st, factory, api, require, authenticate, get_db, client_ip)
+
     from fastapi.responses import RedirectResponse
     from fastapi.staticfiles import StaticFiles
     from starlette.exceptions import HTTPException as StarletteHTTPException

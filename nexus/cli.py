@@ -261,6 +261,8 @@ def build_parser():
     sa = s.add_subparsers(dest="act", required=True)
     x = sa.add_parser("create-user"); x.add_argument("username"); x.add_argument("--role", default="admin", choices=["admin", "analyst", "auditor", "viewer"])
     x.add_argument("--database"); x.set_defaults(fn=cmd_admin_create)
+    from .platform.cli import add_parsers as _platform_parsers
+    _platform_parsers(sub)
     s = sub.add_parser("bench", help="accuracy + reproducibility benchmark on the built-in lab")
     s.add_argument("--runs", type=int, default=3)
     s.set_defaults(fn=cmd_bench)
