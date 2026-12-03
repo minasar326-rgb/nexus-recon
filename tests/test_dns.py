@@ -1,4 +1,3 @@
-import pytest
 from nexus.engines.dns import analyze_caa, analyze_dmarc, analyze_spf, dns_intel
 
 

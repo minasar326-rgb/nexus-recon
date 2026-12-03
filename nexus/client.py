@@ -1,7 +1,6 @@
 """Remote CLI: talks to the NEXUS API (`nexus login`, `scope list`, `scan create|status|stop`, ...)."""
 from __future__ import annotations
 
-import argparse
 import getpass
 import json
 import os

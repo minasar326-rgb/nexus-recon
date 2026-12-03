@@ -1,6 +1,9 @@
 import ipaddress
+
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
+
 from nexus.ports import PortSpecError, format_ports, parse_ports
 from nexus.scope import Scope, ScopeError, parse_rule, resolved_allowed
 

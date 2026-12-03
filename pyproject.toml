@@ -15,3 +15,17 @@ nexus = ["web/*", "assets/fonts/*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+
+[tool.ruff.lint]
+# B008: FastAPI Depends()/Query() in defaults is the framework idiom.
+# BLE001/S110: the engines deliberately catch broad exceptions per-probe so one
+# failing host never aborts a scan.
+ignore = ["B008", "BLE001", "S110", "SIM115", "UP037", "F841"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "RUF059", "RUF015", "C408"]
+"nexus/lab.py" = ["ASYNC230"]  # local test lab: two blocking file writes at startup are fine

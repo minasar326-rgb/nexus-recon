@@ -10,7 +10,6 @@ import datetime
 import socket
 import ssl
 import tempfile
-from typing import Dict, List
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -89,7 +88,7 @@ def _banner_server(banner: bytes, ftp: bool = False):
                         break
                     await writer.drain()
             except Exception:
-                pass
+                pass  # nosec B110 - malformed input ends the mock exchange
         writer.close()
     return h
 
@@ -101,7 +100,7 @@ async def _redis(reader, writer):
             writer.write(b"+PONG\r\n")
             await writer.drain()
     except Exception:
-        pass
+        pass  # nosec B110 - best-effort close; failure is harmless
     writer.close()
 
 
@@ -110,9 +109,9 @@ class Lab:
 
     def __init__(self, host: str = "127.0.0.1"):
         self.host = host
-        self.servers: List[asyncio.AbstractServer] = []
-        self.truth: Dict[int, dict] = {}
-        self.ports: Dict[str, int] = {}
+        self.servers: list[asyncio.AbstractServer] = []
+        self.truth: dict[int, dict] = {}
+        self.ports: dict[str, int] = {}
         self._tmp = None
 
     async def _start(self, name, handler, **kw):
@@ -162,7 +161,7 @@ class Lab:
         return ",".join(str(p) for p in sorted(self.truth))
 
 
-def score(result_host: dict, truth: Dict[int, dict]) -> dict:
+def score(result_host: dict, truth: dict[int, dict]) -> dict:
     """Compare a scanned host dict with ground truth. Returns precision/recall/F1 numbers."""
     got = {p["port"]: p["state"] for p in result_host["ports"]}
     tp = sum(1 for p, t in truth.items() if t["state"] == "open" and got.get(p) == "open")

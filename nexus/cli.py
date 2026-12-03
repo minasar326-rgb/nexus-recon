@@ -269,6 +269,7 @@ def build_parser():
 
 def cmd_serve(a):
     import uvicorn
+
     from .api.app import Settings, create_app
     st = Settings()
     if a.database:
@@ -279,8 +280,9 @@ def cmd_serve(a):
 
 def cmd_admin_create(a):
     import getpass
-    from .api.app import Settings
+
     from . import db, services
+    from .api.app import Settings
     st = Settings()
     if a.database:
         st.database_url = a.database

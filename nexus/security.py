@@ -9,7 +9,7 @@ import os
 import secrets
 import struct
 import time
-from typing import Any, Dict, Optional
+from typing import Any
 
 
 # ---------------------------------------------------------------- passwords
@@ -54,14 +54,14 @@ class TokenError(Exception):
     pass
 
 
-def jwt_encode(claims: Dict[str, Any], secret: str) -> str:
+def jwt_encode(claims: dict[str, Any], secret: str) -> str:
     head = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     body = _b64(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode())
     sig = hmac.new(secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
     return f"{head}.{body}.{_b64(sig)}"
 
 
-def jwt_decode(token: str, secret: str, now: Optional[float] = None) -> Dict[str, Any]:
+def jwt_decode(token: str, secret: str, now: float | None = None) -> dict[str, Any]:
     try:
         head_s, body_s, sig_s = token.split(".")
         head = json.loads(_unb64(head_s))
@@ -85,7 +85,7 @@ def totp_secret() -> str:
     return base64.b32encode(os.urandom(20)).decode().rstrip("=")
 
 
-def totp_code(secret: str, at: Optional[float] = None, step: int = 30, digits: int = 6) -> str:
+def totp_code(secret: str, at: float | None = None, step: int = 30, digits: int = 6) -> str:
     key = base64.b32decode(secret + "=" * (-len(secret) % 8))
     counter = int((at if at is not None else time.time()) // step)
     mac = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
@@ -94,7 +94,7 @@ def totp_code(secret: str, at: Optional[float] = None, step: int = 30, digits: i
     return str(n).zfill(digits)
 
 
-def totp_verify(secret: str, code: str, at: Optional[float] = None, window: int = 1) -> bool:
+def totp_verify(secret: str, code: str, at: float | None = None, window: int = 1) -> bool:
     t = at if at is not None else time.time()
     code = (code or "").strip()
     return any(hmac.compare_digest(totp_code(secret, t + 30 * w), code) for w in range(-window, window + 1))

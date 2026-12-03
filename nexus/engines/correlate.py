@@ -1,16 +1,16 @@
 """Correlation: de-duplicate findings, build the asset relationship graph, diff two scans."""
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
-from ..models import SEVERITY_RANK, Finding, Host, ScanResult, stable_id
+from ..models import SEVERITY_RANK, Finding, Host, stable_id
 
 CONF_RANK = {"low": 0, "medium": 1, "high": 2}
 
 
-def dedupe_findings(findings: List[Finding]) -> List[Finding]:
+def dedupe_findings(findings: list[Finding]) -> list[Finding]:
     """Same rule + asset + port == same finding. Keep the most confident, merge evidence."""
-    by: Dict[str, Finding] = {}
+    by: dict[str, Finding] = {}
     for f in findings:
         cur = by.get(f.fingerprint)
         if cur is None:
@@ -23,9 +23,9 @@ def dedupe_findings(findings: List[Finding]) -> List[Finding]:
     return sorted(by.values(), key=lambda f: (-SEVERITY_RANK[f.severity], f.rule_id, f.asset, f.port or 0))
 
 
-def build_graph(hosts: List[Host], domains) -> Dict[str, Any]:
-    nodes: Dict[str, Dict[str, Any]] = {}
-    edges: List[Dict[str, str]] = []
+def build_graph(hosts: list[Host], domains) -> dict[str, Any]:
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, str]] = []
 
     def node(i, typ, label, **kw):
         nodes.setdefault(i, {"id": i, "type": typ, "label": label, **kw})
@@ -69,11 +69,11 @@ def build_graph(hosts: List[Host], domains) -> Dict[str, Any]:
             "edges": sorted(uniq.values(), key=lambda e: (e["from"], e["to"], e["type"]))}
 
 
-def diff_scans(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+def diff_scans(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
     """Compare two ScanResult dicts (attack-surface change detection)."""
     oh = {h["address"]: h for h in old.get("hosts", []) if h["alive"]}
     nh = {h["address"]: h for h in new.get("hosts", []) if h["alive"]}
-    out: Dict[str, Any] = {"new_assets": sorted(set(nh) - set(oh)), "disappeared_assets": sorted(set(oh) - set(nh)),
+    out: dict[str, Any] = {"new_assets": sorted(set(nh) - set(oh)), "disappeared_assets": sorted(set(oh) - set(nh)),
                            "assets": {}, "new_findings": [], "resolved_findings": [], "changed_certificates": []}
     ofind, nfind = {}, {}
     for h in old.get("hosts", []):

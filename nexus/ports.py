@@ -1,8 +1,6 @@
 """Port specs, top-port lists, service-name table and OUI hints."""
 from __future__ import annotations
 
-from typing import List
-
 TOP_PORTS = [21, 22, 23, 25, 53, 80, 110, 111, 119, 123, 135, 137, 139, 143, 161, 179, 389, 443, 445,
              465, 514, 515, 587, 631, 636, 873, 993, 995, 1080, 1433, 1521, 1723, 2049, 2181, 2375,
              2376, 3000, 3128, 3306, 3389, 4443, 5000, 5060, 5432, 5601, 5672, 5900, 5901, 5984, 5985,
@@ -37,7 +35,7 @@ class PortSpecError(ValueError):
     pass
 
 
-def parse_ports(spec: str) -> List[int]:
+def parse_ports(spec: str) -> list[int]:
     """'22,80,8000-8100' | 'top' | 'quick' | 'all'  ->  sorted unique ports."""
     spec = spec.strip().lower()
     if spec == "top":
@@ -74,7 +72,7 @@ def parse_ports(spec: str) -> List[int]:
     return sorted(out)
 
 
-def format_ports(ports: List[int]) -> str:
+def format_ports(ports: list[int]) -> str:
     """Inverse of parse_ports (compact ranges)."""
     ports = sorted(set(ports))
     if not ports:

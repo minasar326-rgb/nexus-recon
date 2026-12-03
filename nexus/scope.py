@@ -14,10 +14,10 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Iterator, List, Optional, Union
 
-IP = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
+IP = ipaddress.IPv4Address | ipaddress.IPv6Address
 MAX_EXPAND = 65536
 HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
@@ -30,9 +30,9 @@ class ScopeError(ValueError):
 class Rule:
     raw: str
     kind: str            # ip | net | range | host | wildcard
-    net: Optional[ipaddress._BaseNetwork] = None
-    lo: Optional[IP] = None
-    hi: Optional[IP] = None
+    net: ipaddress._BaseNetwork | None = None
+    lo: IP | None = None
+    hi: IP | None = None
     host: str = ""
 
     def matches_ip(self, ip: IP) -> bool:
@@ -93,8 +93,8 @@ def parse_rule(text: str) -> Rule:
 @dataclass
 class Scope:
     name: str = "default"
-    includes: List[Rule] = field(default_factory=list)
-    excludes: List[Rule] = field(default_factory=list)
+    includes: list[Rule] = field(default_factory=list)
+    excludes: list[Rule] = field(default_factory=list)
     allow_public: bool = False      # public (non-RFC1918/loopback) targets need an explicit opt-in
 
     # ---- construction -------------------------------------------------
@@ -127,7 +127,7 @@ class Scope:
             return cls.from_rules(inc, exc, path, allow)
 
     # ---- checks -------------------------------------------------------
-    def _in(self, rules: List[Rule], target: str) -> Optional[Rule]:
+    def _in(self, rules: list[Rule], target: str) -> Rule | None:
         try:
             ip = ipaddress.ip_address(target)
         except ValueError:

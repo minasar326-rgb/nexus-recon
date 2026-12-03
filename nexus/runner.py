@@ -9,17 +9,20 @@ import asyncio
 import ipaddress
 import socket
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from typing import Callable, Dict, List, Optional
 
 from . import __version__
-from .engines import correlate, discovery, dns as dnseng, fingerprint, http as httpeng, portscan, risk, tls as tlseng
+from .engines import correlate, discovery, fingerprint, portscan, risk
+from .engines import dns as dnseng
+from .engines import http as httpeng
+from .engines import tls as tlseng
 from .engines.net import RateLimiter
-from .models import DomainResult, Host, ScanResult, SEVERITY_RANK, now_iso
-from .ports import HTTP_PORTS, TLS_PORTS, format_ports, parse_ports
+from .models import SEVERITY_RANK, DomainResult, Host, ScanResult, now_iso
+from .ports import HTTP_PORTS, TLS_PORTS, parse_ports
 from .scope import Scope, ScopeError, parse_rule, resolved_allowed
 
-Progress = Callable[[Dict], None]
+Progress = Callable[[dict], None]
 
 
 @dataclass
@@ -60,7 +63,7 @@ def _is_ip(x: str) -> bool:
         return False
 
 
-async def _resolve_host(name: str) -> List[str]:
+async def _resolve_host(name: str) -> list[str]:
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(name, None, type=socket.SOCK_STREAM)
@@ -69,10 +72,10 @@ async def _resolve_host(name: str) -> List[str]:
     return sorted({i[4][0] for i in infos}, key=lambda a: (":" in a, a))
 
 
-def expand_targets(targets: List[str], scope: Scope, limit: int = 65536) -> "tuple[List[str], Dict[str,str], List[str]]":
+def expand_targets(targets: list[str], scope: Scope, limit: int = 65536) -> "tuple[list[str], dict[str,str], list[str]]":
     """-> (addresses/hostnames to resolve, notes). Raises ScopeError on out-of-scope literals."""
-    out: List[str] = []
-    notes: List[str] = []
+    out: list[str] = []
+    notes: list[str] = []
     for t in targets:
         r = parse_rule(t)
         if r.kind in ("host",):
@@ -95,8 +98,8 @@ def expand_targets(targets: List[str], scope: Scope, limit: int = 65536) -> "tup
     return uniq, notes
 
 
-async def scan_host(address: str, display: Optional[str], disc: dict, policy: ScanPolicy, scope: Scope,
-                    ports: List[int], limiter: RateLimiter, emit: Progress) -> Host:
+async def scan_host(address: str, display: str | None, disc: dict, policy: ScanPolicy, scope: Scope,
+                    ports: list[int], limiter: RateLimiter, emit: Progress) -> Host:
     h = Host(address=address, hostnames=sorted(set(disc.get("hostnames", []) + ([display] if display else []))),
              alive=disc["alive"], discovery_reason=disc["reason"], mac=disc.get("mac", ""), vendor=disc.get("vendor", ""))
     if not h.alive:
@@ -132,7 +135,7 @@ async def scan_host(address: str, display: Optional[str], disc: dict, policy: Sc
                (s.tls and s.name in ("https", "tls") and s.port in TLS_PORTS) or s.info.get("web")]
         web = [s for s in web if s.method != "port-guess" or s.port in HTTP_PORTS or s.port in TLS_PORTS]
         web = [s for s in web if s.name not in ("ssh", "ftp", "smtp", "pop3", "imap", "mysql", "redis", "postgresql", "telnet", "vnc")]
-        recs = await asyncio.gather(*(httpeng.analyze_http(address if not sni else address, s.port, s.tls, scope, sni,
+        recs = await asyncio.gather(*(httpeng.analyze_http(address, s.port, s.tls, scope, sni,
                                                            timeout=max(policy.timeout * 3, 5.0), active=policy.active) for s in web))
         h.http = [r for r in recs if r.get("status")]
         for s, r in zip(web, recs):
@@ -150,21 +153,21 @@ async def scan_host(address: str, display: Optional[str], disc: dict, policy: Sc
     return h
 
 
-async def run_scan(targets: List[str], scope: Scope, policy: Optional[ScanPolicy] = None,
-                   progress: Optional[Progress] = None) -> ScanResult:
+async def run_scan(targets: list[str], scope: Scope, policy: ScanPolicy | None = None,
+                   progress: Progress | None = None) -> ScanResult:
     policy = policy or ScanPolicy()
     emit = progress or (lambda e: None)
     scan_id = uuid.uuid4().hex[:12]
     started = now_iso()
-    notes: List[str] = []
+    notes: list[str] = []
     ports = parse_ports(policy.ports)
     literal, n2 = expand_targets(targets, scope)
     notes += n2
     limiter = RateLimiter(policy.rate)
 
     # resolve names -> addresses (each resolved address is re-checked)
-    units: List[tuple] = []     # (address, display_name)
-    domains: List[str] = []
+    units: list[tuple] = []     # (address, display_name)
+    domains: list[str] = []
     for t in literal:
         if _is_ip(t):
             units.append((t, None))
@@ -180,7 +183,7 @@ async def run_scan(targets: List[str], scope: Scope, policy: Optional[ScanPolicy
             else:
                 notes.append(f"{t} -> {ip}: skipped ({why})")
     # de-duplicate addresses (several names may share one IP)
-    by_addr: Dict[str, List[str]] = {}
+    by_addr: dict[str, list[str]] = {}
     for a, n in units:
         by_addr.setdefault(a, [])
         if n:
@@ -202,7 +205,7 @@ async def run_scan(targets: List[str], scope: Scope, policy: Optional[ScanPolicy
         h.hostnames = sorted(set(h.hostnames) | set(by_addr[a]))
 
     # DNS intelligence for domain targets
-    dom_results: List[DomainResult] = []
+    dom_results: list[DomainResult] = []
     if policy.dns and domains:
         resolver = dnseng.system_resolver(nameservers=[policy.dns_server] if policy.dns_server else None)
         dom_results = list(await asyncio.gather(*(dnseng.dns_intel(d, resolver, scope, policy.active) for d in sorted(set(domains)))))

@@ -9,9 +9,7 @@ MAC + vendor evidence for free.
 from __future__ import annotations
 
 import asyncio
-import os
 import socket
-from typing import Dict, List, Optional, Tuple
 
 from .net import RateLimiter, tcp_probe
 
@@ -36,8 +34,8 @@ OUI = {
 }
 
 
-def arp_table(path: str = "/proc/net/arp") -> Dict[str, str]:
-    out: Dict[str, str] = {}
+def arp_table(path: str = "/proc/net/arp") -> dict[str, str]:
+    out: dict[str, str] = {}
     try:
         with open(path) as f:
             next(f, None)
@@ -59,7 +57,7 @@ def vendor_for(mac: str) -> str:
     return OUI.get(m[:8], "")
 
 
-async def reverse_dns(ip: str) -> List[str]:
+async def reverse_dns(ip: str) -> list[str]:
     loop = asyncio.get_running_loop()
     try:
         name, _, _ = await asyncio.wait_for(loop.run_in_executor(None, socket.gethostbyaddr, ip), 2.0)
@@ -68,8 +66,8 @@ async def reverse_dns(ip: str) -> List[str]:
         return []
 
 
-async def probe_host(ip: str, timeout: float = 1.0, ports: Tuple[int, ...] = DISCOVERY_PORTS,
-                     limiter: Optional[RateLimiter] = None) -> Tuple[bool, str]:
+async def probe_host(ip: str, timeout: float = 1.0, ports: tuple[int, ...] = DISCOVERY_PORTS,
+                     limiter: RateLimiter | None = None) -> tuple[bool, str]:
     limiter = limiter or RateLimiter(0)
     states = []
 
@@ -89,7 +87,7 @@ async def probe_host(ip: str, timeout: float = 1.0, ports: Tuple[int, ...] = DIS
     return False, "no response on discovery ports"
 
 
-def guess_os(ttl: Optional[int]) -> str:
+def guess_os(ttl: int | None) -> str:
     if ttl is None:
         return ""
     if ttl <= 64:
@@ -99,8 +97,8 @@ def guess_os(ttl: Optional[int]) -> str:
     return "network device/other (TTL>128, weak hint)"
 
 
-async def discover(addresses: List[str], timeout: float = 1.0, concurrency: int = 128,
-                   limiter: Optional[RateLimiter] = None, trust_ips: bool = False) -> List[dict]:
+async def discover(addresses: list[str], timeout: float = 1.0, concurrency: int = 128,
+                   limiter: RateLimiter | None = None, trust_ips: bool = False) -> list[dict]:
     """Return one dict per address: alive, reason, mac, vendor, hostnames."""
     sem = asyncio.Semaphore(concurrency)
     arp = arp_table()

@@ -3,7 +3,7 @@ re-checked against the scope (SSRF guard): a redirect to an out-of-scope host is
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -11,21 +11,21 @@ import httpx
 from ..scope import Scope
 
 UA = "NEXUS-Recon/0.1 (+authorized-security-assessment)"
-TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 MAX_BODY = 65536
 
 # (path, regex proving the content is really what we claim, label). Content-verified => few false positives.
 EXPOSURES = [
-    ("/.git/HEAD", re.compile(r"^ref: refs/", re.M), "Git repository metadata"),
-    ("/.env", re.compile(r"^[A-Z][A-Z0-9_]{2,}=.+", re.M), "Environment file with secrets"),
-    ("/server-status", re.compile(r"Apache Server Status", re.I), "Apache server-status page"),
-    ("/phpinfo.php", re.compile(r"phpinfo\(\)|PHP Version", re.I), "phpinfo() page"),
+    ("/.git/HEAD", re.compile(r"^ref: refs/", re.MULTILINE), "Git repository metadata"),
+    ("/.env", re.compile(r"^[A-Z][A-Z0-9_]{2,}=.+", re.MULTILINE), "Environment file with secrets"),
+    ("/server-status", re.compile(r"Apache Server Status", re.IGNORECASE), "Apache server-status page"),
+    ("/phpinfo.php", re.compile(r"phpinfo\(\)|PHP Version", re.IGNORECASE), "phpinfo() page"),
     ("/.DS_Store", re.compile(r"^\x00\x00\x00\x01Bud1"), "macOS .DS_Store file"),
     ("/actuator/env", re.compile(r'"propertySources"|"activeProfiles"'), "Spring Boot actuator env"),
 ]
 
 
-def parse_cookie(raw: str) -> Dict[str, Any]:
+def parse_cookie(raw: str) -> dict[str, Any]:
     parts = [p.strip() for p in raw.split(";")]
     name, _, _ = parts[0].partition("=")
     attrs = {}
@@ -34,28 +34,30 @@ def parse_cookie(raw: str) -> Dict[str, Any]:
         attrs[k.strip().lower()] = v.strip()
     return {"name": name.strip(), "secure": "secure" in attrs, "httponly": "httponly" in attrs,
             "samesite": attrs.get("samesite", "").lower(), "path": attrs.get("path", ""),
-            "session_like": bool(re.search(r"sess|sid|auth|token|jwt|login", name, re.I))}
+            "session_like": bool(re.search(r"sess|sid|auth|token|jwt|login", name, re.IGNORECASE))}
 
 
-def parse_hsts(v: str) -> Dict[str, Any]:
-    m = re.search(r"max-age=(\d+)", v, re.I)
+def parse_hsts(v: str) -> dict[str, Any]:
+    m = re.search(r"max-age=(\d+)", v, re.IGNORECASE)
     return {"present": True, "max_age": int(m.group(1)) if m else 0,
             "include_subdomains": "includesubdomains" in v.lower(), "preload": "preload" in v.lower(),
             "raw": v[:200]}
 
 
-def _client(timeout: float, sni_host: Optional[str]) -> httpx.AsyncClient:
-    return httpx.AsyncClient(verify=False, timeout=timeout, follow_redirects=False,
+def _client(timeout: float, sni_host: str | None) -> httpx.AsyncClient:
+    # verify=False is deliberate: a scanner must reach services with self-signed/expired
+    # certificates to analyze them; the TLS engine validates certificates separately.
+    return httpx.AsyncClient(verify=False, timeout=timeout, follow_redirects=False,  # nosec B501
                              headers={"User-Agent": UA, "Accept": "*/*"},
                              limits=httpx.Limits(max_connections=4))
 
 
-async def _get(client, url, scope: Optional[Scope], host_header: Optional[str], method="GET",
+async def _get(client, url, scope: Scope | None, host_header: str | None, method="GET",
                headers=None, max_hops=5):
     hdrs = dict(headers or {})
     if host_header:
         hdrs["Host"] = host_header
-    chain: List[str] = []
+    chain: list[str] = []
     cur = url
     for _ in range(max_hops + 1):
         r = await client.request(method, cur, headers=hdrs)
@@ -74,13 +76,13 @@ async def _get(client, url, scope: Optional[Scope], host_header: Optional[str], 
     return r, chain, None
 
 
-async def analyze_http(host: str, port: int, tls: bool, scope: Optional[Scope] = None,
-                       sni: Optional[str] = None, timeout: float = 6.0, active: bool = False,
-                       ) -> Dict[str, Any]:
+async def analyze_http(host: str, port: int, tls: bool, scope: Scope | None = None,
+                       sni: str | None = None, timeout: float = 6.0, active: bool = False,
+                       ) -> dict[str, Any]:
     scheme = "https" if tls else "http"
     netloc = f"[{host}]" if ":" in host else host
     base = f"{scheme}://{netloc}:{port}"
-    rec: Dict[str, Any] = {"url": base + "/", "scheme": scheme, "port": port, "error": ""}
+    rec: dict[str, Any] = {"url": base + "/", "scheme": scheme, "port": port, "error": ""}
     async with _client(timeout, sni) as c:
         try:
             r, chain, blocked = await _get(c, base + "/", scope, sni)

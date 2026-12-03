@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import re
 import ssl
-from typing import Dict, List, Optional, Tuple
 
 from ..models import Evidence, Service
 from ..ports import HTTP_PORTS, TLS_PORTS, service_name
@@ -25,24 +24,24 @@ PG_SSL_PROBE = b"\x00\x00\x00\x08\x04\xd2\x16\x2f"
 GENERIC_PROBE = b"\r\n"
 
 # (regex, service name, product template, version template, flags)
-SIGS: List[Tuple[re.Pattern, str, str, str]] = [
-    (re.compile(rb"^SSH-(\d\.\d+)-OpenSSH_([\w.]+)", re.I), "ssh", "OpenSSH", r"\2"),
-    (re.compile(rb"^SSH-(\d\.\d+)-dropbear_([\w.]+)", re.I), "ssh", "Dropbear", r"\2"),
-    (re.compile(rb"^SSH-(\d\.\d+)-(\S+)", re.I), "ssh", r"\2", ""),
-    (re.compile(rb"^220[ -].*vsFTPd ([\d.]+)", re.I | re.S), "ftp", "vsftpd", r"\1"),
-    (re.compile(rb"^220[ -].*ProFTPD ([\w.]+)", re.I | re.S), "ftp", "ProFTPD", r"\1"),
-    (re.compile(rb"^220[ -].*Pure-FTPd", re.I | re.S), "ftp", "Pure-FTPd", ""),
-    (re.compile(rb"^220[ -].*FileZilla Server(?: version)? ?([\w.]*)", re.I | re.S), "ftp", "FileZilla Server", r"\1"),
-    (re.compile(rb"^220[ -].*Microsoft FTP", re.I | re.S), "ftp", "Microsoft FTP", ""),
-    (re.compile(rb"^220[ -].*\bFTP\b", re.I | re.S), "ftp", "", ""),
-    (re.compile(rb"^220[ -].*Postfix", re.I | re.S), "smtp", "Postfix", ""),
-    (re.compile(rb"^220[ -].*Exim ([\d.]+)", re.I | re.S), "smtp", "Exim", r"\1"),
-    (re.compile(rb"^220[ -].*Sendmail(?: ([\d.]+))?", re.I | re.S), "smtp", "Sendmail", r"\1"),
-    (re.compile(rb"^220[ -].*\bE?SMTP\b", re.I | re.S), "smtp", "", ""),
-    (re.compile(rb"^\+OK.*Dovecot", re.I | re.S), "pop3", "Dovecot", ""),
-    (re.compile(rb"^\+OK", re.I), "pop3", "", ""),
-    (re.compile(rb"^\* OK.*Dovecot", re.I | re.S), "imap", "Dovecot", ""),
-    (re.compile(rb"^\* OK.*IMAP", re.I | re.S), "imap", "", ""),
+SIGS: list[tuple[re.Pattern, str, str, str]] = [
+    (re.compile(rb"^SSH-(\d\.\d+)-OpenSSH_([\w.]+)", re.IGNORECASE), "ssh", "OpenSSH", r"\2"),
+    (re.compile(rb"^SSH-(\d\.\d+)-dropbear_([\w.]+)", re.IGNORECASE), "ssh", "Dropbear", r"\2"),
+    (re.compile(rb"^SSH-(\d\.\d+)-(\S+)", re.IGNORECASE), "ssh", r"\2", ""),
+    (re.compile(rb"^220[ -].*vsFTPd ([\d.]+)", re.IGNORECASE | re.DOTALL), "ftp", "vsftpd", r"\1"),
+    (re.compile(rb"^220[ -].*ProFTPD ([\w.]+)", re.IGNORECASE | re.DOTALL), "ftp", "ProFTPD", r"\1"),
+    (re.compile(rb"^220[ -].*Pure-FTPd", re.IGNORECASE | re.DOTALL), "ftp", "Pure-FTPd", ""),
+    (re.compile(rb"^220[ -].*FileZilla Server(?: version)? ?([\w.]*)", re.IGNORECASE | re.DOTALL), "ftp", "FileZilla Server", r"\1"),
+    (re.compile(rb"^220[ -].*Microsoft FTP", re.IGNORECASE | re.DOTALL), "ftp", "Microsoft FTP", ""),
+    (re.compile(rb"^220[ -].*\bFTP\b", re.IGNORECASE | re.DOTALL), "ftp", "", ""),
+    (re.compile(rb"^220[ -].*Postfix", re.IGNORECASE | re.DOTALL), "smtp", "Postfix", ""),
+    (re.compile(rb"^220[ -].*Exim ([\d.]+)", re.IGNORECASE | re.DOTALL), "smtp", "Exim", r"\1"),
+    (re.compile(rb"^220[ -].*Sendmail(?: ([\d.]+))?", re.IGNORECASE | re.DOTALL), "smtp", "Sendmail", r"\1"),
+    (re.compile(rb"^220[ -].*\bE?SMTP\b", re.IGNORECASE | re.DOTALL), "smtp", "", ""),
+    (re.compile(rb"^\+OK.*Dovecot", re.IGNORECASE | re.DOTALL), "pop3", "Dovecot", ""),
+    (re.compile(rb"^\+OK", re.IGNORECASE), "pop3", "", ""),
+    (re.compile(rb"^\* OK.*Dovecot", re.IGNORECASE | re.DOTALL), "imap", "Dovecot", ""),
+    (re.compile(rb"^\* OK.*IMAP", re.IGNORECASE | re.DOTALL), "imap", "", ""),
     (re.compile(rb"^RFB (\d{3}\.\d{3})"), "vnc", "VNC (RFB)", r"\1"),
     (re.compile(rb"^VERSION ([\d.]+)\r\n"), "memcached", "memcached", r"\1"),
     (re.compile(rb"^\+PONG\r\n"), "redis", "Redis", ""),
@@ -53,7 +52,7 @@ SIGS: List[Tuple[re.Pattern, str, str, str]] = [
     (re.compile(rb"^\x15\x03[\x00-\x04]"), "tls-alert", "", ""),
 ]
 HTTP_RE = re.compile(rb"^HTTP/(\d\.\d) (\d{3})")
-SERVER_RE = re.compile(rb"^server:[ \t]*(.+?)\r?$", re.I | re.M)
+SERVER_RE = re.compile(rb"^server:[ \t]*(.+?)\r?$", re.IGNORECASE | re.MULTILINE)
 SERVER_PARSE = re.compile(r"^([A-Za-z][\w .\-]*?)(?:/([\w.\-]+))?(?:\s|\(|$)")
 
 
@@ -61,7 +60,7 @@ def _clean(b: bytes, n: int = 300) -> str:
     return b[:n].decode("latin-1").replace("\x00", ".").encode("ascii", "replace").decode()
 
 
-def parse_mysql_handshake(data: bytes) -> Optional[Tuple[str, str]]:
+def parse_mysql_handshake(data: bytes) -> tuple[str, str] | None:
     # 3-byte length, 1 seq, then protocol version 0x0a, server version NUL-terminated
     if len(data) > 6 and data[4] == 10 and data[3] == 0:
         ver = data[5:].split(b"\x00", 1)[0].decode("latin-1")
@@ -73,7 +72,7 @@ def parse_mysql_handshake(data: bytes) -> Optional[Tuple[str, str]]:
     return None
 
 
-def match_banner(data: bytes) -> Optional[Tuple[str, str, str]]:
+def match_banner(data: bytes) -> tuple[str, str, str] | None:
     """Return (service, product, version) or None."""
     if not data:
         return None
@@ -93,8 +92,8 @@ def match_banner(data: bytes) -> Optional[Tuple[str, str, str]]:
     for rx, name, prod, ver in SIGS:
         mm = rx.match(data)
         if mm:
-            def sub(t):
-                return mm.expand(t.encode()).decode("latin-1") if t else ""
+            def sub(t, m=mm):
+                return m.expand(t.encode()).decode("latin-1") if t else ""
             return name, sub(prod), sub(ver)
     return None
 
@@ -106,7 +105,7 @@ async def _read(reader: asyncio.StreamReader, wait: float) -> bytes:
         return b""
 
 
-async def _open(host: str, port: int, timeout: float, use_tls: bool = False, sni: Optional[str] = None):
+async def _open(host: str, port: int, timeout: float, use_tls: bool = False, sni: str | None = None):
     ctx = None
     if use_tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -115,12 +114,12 @@ async def _open(host: str, port: int, timeout: float, use_tls: bool = False, sni
         try:
             ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
         except ssl.SSLError:
-            pass
+            pass  # nosec B110 - best-effort close; failure is harmless
     return await asyncio.wait_for(
         asyncio.open_connection(host, port, ssl=ctx, server_hostname=(sni or host) if use_tls else None), timeout)
 
 
-async def _exchange(host, port, payload: Optional[bytes], timeout, use_tls=False, sni=None,
+async def _exchange(host, port, payload: bytes | None, timeout, use_tls=False, sni=None,
                     wait: float = BANNER_WAIT) -> bytes:
     try:
         r, w = await _open(host, port, timeout, use_tls, sni)
@@ -138,11 +137,11 @@ async def _exchange(host, port, payload: Optional[bytes], timeout, use_tls=False
         try:
             await asyncio.wait_for(w.wait_closed(), 1)
         except Exception:
-            pass
+            pass  # nosec B110 - best-effort close; failure is harmless
 
 
 async def fingerprint_port(host: str, port: int, timeout: float = 2.0, active: bool = False,
-                           sni: Optional[str] = None) -> Service:
+                           sni: str | None = None) -> Service:
     hint = service_name(port)
     host_hdr = (sni or host).encode()
     http_probe = HTTP_PROBE % host_hdr
@@ -156,7 +155,7 @@ async def fingerprint_port(host: str, port: int, timeout: float = 2.0, active: b
     # 2. protocol probes (each a fresh connection), ordered by the port hint
     if not match:
         method = "probe-match"
-        probes: List[Tuple[bytes, bool]] = []
+        probes: list[tuple[bytes, bool]] = []
         if port in TLS_PORTS:
             probes.append((http_probe, True))
         if port in HTTP_PORTS or hint in ("http-alt", "http-proxy"):
@@ -239,8 +238,8 @@ async def _ftp_anon(host: str, port: int, timeout: float) -> str:
         return "unknown"
 
 
-async def fingerprint_many(host: str, ports: List[int], timeout: float = 2.0, concurrency: int = 32,
-                           active: bool = False, sni: Optional[str] = None) -> List[Service]:
+async def fingerprint_many(host: str, ports: list[int], timeout: float = 2.0, concurrency: int = 32,
+                           active: bool = False, sni: str | None = None) -> list[Service]:
     sem = asyncio.Semaphore(concurrency)
 
     async def one(p):

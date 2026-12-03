@@ -2,18 +2,31 @@
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import hashlib
 import json
 import threading
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import db
-from .db import (Asset, AuditLog, CertificateRow, DnsRecordRow, EvidenceRow, Permission, Role, Scan, ScanJob,
-                 ScanResultRow, ScopeRow, ServiceRow, User, Vulnerability, utcnow)
+from .db import (
+    Asset,
+    AuditLog,
+    CertificateRow,
+    DnsRecordRow,
+    EvidenceRow,
+    Permission,
+    Role,
+    Scan,
+    ScanJob,
+    ScanResultRow,
+    ScopeRow,
+    ServiceRow,
+    User,
+    Vulnerability,
+    utcnow,
+)
 from .models import now_iso
 from .runner import ScanPolicy, run_scan
 from .scope import Scope
@@ -62,7 +75,7 @@ def _row_digest(prev: str, at, actor, action, target, detail, ip, outcome) -> st
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
-def audit(s: Session, actor: str, action: str, target: str = "", detail: Optional[dict] = None, ip: str = "",
+def audit(s: Session, actor: str, action: str, target: str = "", detail: dict | None = None, ip: str = "",
           outcome: str = "ok") -> AuditLog:
     detail = detail or {}
     with _audit_lock:
@@ -76,7 +89,7 @@ def audit(s: Session, actor: str, action: str, target: str = "", detail: Optiona
     return row
 
 
-def verify_audit_chain(s: Session) -> Dict[str, Any]:
+def verify_audit_chain(s: Session) -> dict[str, Any]:
     prev, n = GENESIS, 0
     for r in s.scalars(select(AuditLog).order_by(AuditLog.seq)):
         n += 1
@@ -96,12 +109,12 @@ def _asset(s: Session, project_id: str, address: str) -> Asset:
     return a
 
 
-def ingest(s: Session, scan: Scan, result: Dict[str, Any]) -> None:
+def ingest(s: Session, scan: Scan, result: dict[str, Any]) -> None:
     """Persist a ScanResult dict: assets (first/last seen), services, certs, DNS, findings lifecycle, evidence."""
     pid = scan.project_id
     now = utcnow()
-    seen_assets: Dict[str, Asset] = {}
-    new_fps: Dict[str, set] = {}
+    seen_assets: dict[str, Asset] = {}
+    new_fps: dict[str, set] = {}
     for h in result["hosts"]:
         s.add(ScanJob(scan_id=scan.id, address=h["address"], status="done" if h["alive"] else "no-response",
                       detail=h["discovery_reason"][:250]))
@@ -170,8 +183,8 @@ class ScanManager:
 
     def __init__(self, factory: sessionmaker):
         self.factory = factory
-        self._tasks: Dict[str, "tuple[asyncio.AbstractEventLoop, asyncio.Task]"] = {}
-        self._threads: Dict[str, threading.Thread] = {}
+        self._tasks: dict[str, "tuple[asyncio.AbstractEventLoop, asyncio.Task]"] = {}
+        self._threads: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
 
     def submit(self, scan_id: str) -> None:

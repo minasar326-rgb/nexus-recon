@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 from ..models import PortResult
 from .net import RateLimiter, tcp_probe
 
 
-async def scan_ports(host: str, ports: List[int], timeout: float = 1.5, retries: int = 1,
-                     concurrency: int = 300, limiter: Optional[RateLimiter] = None,
-                     sem: Optional[asyncio.Semaphore] = None,
-                     progress: Optional[Callable[[int], None]] = None,
-                     report_closed: bool = False) -> List[PortResult]:
+async def scan_ports(host: str, ports: list[int], timeout: float = 1.5, retries: int = 1,
+                     concurrency: int = 300, limiter: RateLimiter | None = None,
+                     sem: asyncio.Semaphore | None = None,
+                     progress: Callable[[int], None] | None = None,
+                     report_closed: bool = False) -> list[PortResult]:
     """Scan `ports` on `host`. Retries only ambiguous (filtered/no-response) results, which
     is what makes repeated scans of the same target agree (reproducibility)."""
     sem = sem or asyncio.Semaphore(concurrency)
@@ -38,7 +38,7 @@ async def scan_ports(host: str, ports: List[int], timeout: float = 1.5, retries:
     return [r for r in results if r.state == "open"] if len(ports) > 1000 else results
 
 
-def summarize(results: List[PortResult]) -> Dict[str, int]:
+def summarize(results: list[PortResult]) -> dict[str, int]:
     out = {"open": 0, "closed": 0, "filtered": 0}
     for r in results:
         out[r.state] = out.get(r.state, 0) + 1

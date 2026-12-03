@@ -2,11 +2,10 @@ import asyncio
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
 
 from nexus import services as svc
 from nexus.api.app import Settings, create_app
-from nexus.db import Scan, ScanResultRow, Vulnerability
+from nexus.db import Scan
 from nexus.lab import Lab
 from nexus.runner import ScanPolicy, run_scan
 from nexus.scope import Scope

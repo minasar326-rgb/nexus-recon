@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Awaitable, Callable, Dict, List, Optional, Tuple
+from collections.abc import Awaitable, Callable
 
 import dns.asyncresolver
 import dns.exception
@@ -18,10 +18,10 @@ from ..scope import Scope
 
 RTYPES = ["A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA", "CAA"]
 # Resolver signature: (name, rtype) -> list of (text, ttl). Raise LookupError for NXDOMAIN/NoAnswer.
-Resolver = Callable[[str, str], Awaitable[List[Tuple[str, int]]]]
+Resolver = Callable[[str, str], Awaitable[list[tuple[str, int]]]]
 
 
-def system_resolver(timeout: float = 4.0, nameservers: Optional[List[str]] = None) -> Resolver:
+def system_resolver(timeout: float = 4.0, nameservers: list[str] | None = None) -> Resolver:
     res = dns.asyncresolver.Resolver()
     res.lifetime = timeout
     res.timeout = timeout
@@ -50,7 +50,7 @@ def _f(rule, title, sev, conf, domain, desc, fix, ev, verification="observed", r
                    verification=verification, retest=retest)
 
 
-def analyze_spf(domain: str, txts: List[str]) -> List[Finding]:
+def analyze_spf(domain: str, txts: list[str]) -> list[Finding]:
     spf = [t.strip('"') for t in txts if t.strip('"').lower().startswith("v=spf1")]
     out = []
     if not spf:
@@ -79,14 +79,14 @@ def analyze_spf(domain: str, txts: List[str]) -> List[Finding]:
     return out
 
 
-def analyze_dmarc(domain: str, txts: List[str]) -> List[Finding]:
+def analyze_dmarc(domain: str, txts: list[str]) -> list[Finding]:
     d = [t.strip('"') for t in txts if t.strip('"').lower().startswith("v=dmarc1")]
     if not d:
         return [_f("dns.dmarc.missing", "No DMARC record", "medium", "high", domain,
                    "No DMARC policy at _dmarc." + domain + ", so spoofed mail from this domain is not told to be rejected.",
                    "Publish v=DMARC1; p=quarantine (then p=reject) with rua= reporting.",
                    "no v=DMARC1 TXT at _dmarc." + domain, retest=f"dig +short TXT _dmarc.{domain}")]
-    m = re.search(r"\bp=(\w+)", d[0], re.I)
+    m = re.search(r"\bp=(\w+)", d[0], re.IGNORECASE)
     pol = m.group(1).lower() if m else ""
     if pol == "none":
         return [_f("dns.dmarc.monitor_only", "DMARC policy is p=none", "low", "high", domain,
@@ -95,7 +95,7 @@ def analyze_dmarc(domain: str, txts: List[str]) -> List[Finding]:
     return []
 
 
-def analyze_caa(domain: str, caa: List[str]) -> List[Finding]:
+def analyze_caa(domain: str, caa: list[str]) -> list[Finding]:
     if caa:
         return []
     return [_f("dns.caa.missing", "No CAA record", "info", "high", domain,
@@ -104,7 +104,7 @@ def analyze_caa(domain: str, caa: List[str]) -> List[Finding]:
                retest=f"dig +short CAA {domain}")]
 
 
-async def dns_intel(domain: str, resolver: Resolver, scope: Optional[Scope] = None, active: bool = False,
+async def dns_intel(domain: str, resolver: Resolver, scope: Scope | None = None, active: bool = False,
                     axfr_timeout: float = 5.0) -> DomainResult:
     domain = domain.lower().rstrip(".")
     res = DomainResult(domain=domain)
@@ -116,7 +116,7 @@ async def dns_intel(domain: str, resolver: Resolver, scope: Optional[Scope] = No
             return []
 
     results = await asyncio.gather(*(q(domain, t) for t in RTYPES))
-    by: Dict[str, List[Tuple[str, int]]] = dict(zip(RTYPES, results))
+    by: dict[str, list[tuple[str, int]]] = dict(zip(RTYPES, results))
     for t in RTYPES:
         for val, ttl in sorted(by[t]):
             res.records.append(DnsRecord(domain, t, val, ttl))

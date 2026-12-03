@@ -8,7 +8,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
@@ -16,14 +16,31 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import __version__, db, security as sec, services as svc
-from ..db import (ApiKey, Asset, AuditLog, CertificateRow, DnsRecordRow, EvidenceRow, Project, Role, Scan, ScanJob,
-                  ScanResultRow, ScopeRow, ServiceRow, Session_, User, Vulnerability, utcnow)
+from .. import __version__, db
+from .. import security as sec
+from .. import services as svc
+from ..db import (
+    ApiKey,
+    Asset,
+    AuditLog,
+    CertificateRow,
+    EvidenceRow,
+    Project,
+    Role,
+    Scan,
+    ScanJob,
+    ScanResultRow,
+    ScopeRow,
+    ServiceRow,
+    Session_,
+    User,
+    Vulnerability,
+    utcnow,
+)
 from ..engines.correlate import diff_scans
-from ..export import findings_csv, to_json
 from ..models import SEVERITY_RANK
-from ..scope import Scope, ScopeError, parse_rule
 from ..ports import PortSpecError, parse_ports
+from ..scope import Scope, ScopeError
 
 MAX_FAILED = 5
 LOCK_MINUTES = 15
@@ -34,9 +51,9 @@ class Settings:
     database_url: str = field(default_factory=lambda: os.environ.get("NEXUS_DATABASE_URL", "sqlite:///nexus.db"))
     secret: str = field(default_factory=lambda: os.environ.get("NEXUS_SECRET", ""))
     token_ttl_min: int = field(default_factory=lambda: int(os.environ.get("NEXUS_TOKEN_TTL_MIN", "60")))
-    admin_ip_allowlist: List[str] = field(default_factory=lambda: [x for x in os.environ.get("NEXUS_ADMIN_IPS", "").split(",") if x])
+    admin_ip_allowlist: list[str] = field(default_factory=lambda: [x for x in os.environ.get("NEXUS_ADMIN_IPS", "").split(",") if x])
     viewer_export: bool = field(default_factory=lambda: os.environ.get("NEXUS_VIEWER_EXPORT", "0") == "1")
-    cors_origins: List[str] = field(default_factory=lambda: [x for x in os.environ.get("NEXUS_CORS_ORIGINS", "").split(",") if x])
+    cors_origins: list[str] = field(default_factory=lambda: [x for x in os.environ.get("NEXUS_CORS_ORIGINS", "").split(",") if x])
 
     def ensure_secret(self) -> None:
         if self.secret:
@@ -59,7 +76,7 @@ class Settings:
 class LoginIn(BaseModel):
     username: str
     password: str
-    totp: Optional[str] = None
+    totp: str | None = None
 
 
 class UserIn(BaseModel):
@@ -69,14 +86,14 @@ class UserIn(BaseModel):
 
 
 class UserPatch(BaseModel):
-    role: Optional[str] = None
-    active: Optional[bool] = None
-    password: Optional[str] = None
+    role: str | None = None
+    active: bool | None = None
+    password: str | None = None
 
 
 class ApiKeyIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
-    expires_days: Optional[int] = Field(default=90, ge=1, le=730)
+    expires_days: int | None = Field(default=90, ge=1, le=730)
 
 
 class ProjectIn(BaseModel):
@@ -87,8 +104,8 @@ class ProjectIn(BaseModel):
 
 class ScopeIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
-    include: List[str] = Field(min_length=1)
-    exclude: List[str] = []
+    include: list[str] = Field(min_length=1)
+    exclude: list[str] = []
     allow_public: bool = False
     justification: str = ""
 
@@ -96,9 +113,9 @@ class ScopeIn(BaseModel):
 class ScanIn(BaseModel):
     project_id: str
     scope_id: str
-    targets: List[str] = Field(min_length=1)
+    targets: list[str] = Field(min_length=1)
     policy: str = "standard"
-    ports: Optional[str] = None
+    ports: str | None = None
     active: bool = False
     rate: float = Field(default=0, ge=0, le=100000)
 
@@ -117,7 +134,7 @@ class VerifyBody(BaseModel):
     sha256: str = Field(min_length=64, max_length=64)
 
 
-def create_app(settings: Optional[Settings] = None, start_workers: bool = True) -> FastAPI:
+def create_app(settings: Settings | None = None, start_workers: bool = True) -> FastAPI:
     st = settings or Settings()
     st.ensure_secret()
     factory = db.init_db(st.database_url)
@@ -200,8 +217,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
             if perm not in p.user.permissions:
                 svc.audit(s, p.name, "authz.denied", request.url.path, {"needs": perm}, p.ip, "denied")
                 raise HTTPException(403, f"missing permission: {perm}")
-            if perm in ("users.manage", "scope.approve", "policy.edit") and st.admin_ip_allowlist:
-                if not _ip_allowed(p.ip, st.admin_ip_allowlist):
+            if perm in ("users.manage", "scope.approve", "policy.edit") and st.admin_ip_allowlist and not _ip_allowed(p.ip, st.admin_ip_allowlist):
                     svc.audit(s, p.name, "authz.ip_denied", request.url.path, {}, p.ip, "denied")
                     raise HTTPException(403, "administrative actions are restricted to allow-listed IPs")
             return p
@@ -256,7 +272,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
         token = sec.jwt_encode({"sub": u.id, "jti": sess.id, "exp": int(time.time()) + st.token_ttl_min * 60,
                                 "iat": int(time.time())}, st.secret)
         svc.audit(s, u.username, "auth.login", "", {}, ip)
-        return {"access_token": token, "token_type": "bearer", "expires_in": st.token_ttl_min * 60,
+        return {"access_token": token, "token_type": "bearer",  # nosec B105 - standard auth scheme name, not a password "expires_in": st.token_ttl_min * 60,
                 "must_change_password": u.must_change_password}
 
     @app.post(f"{api}/auth/logout", tags=["auth"])
@@ -276,7 +292,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
                 "permissions": sorted(u.permissions), "mfa_enabled": u.mfa_enabled, "via": p.via}
 
     @app.post(f"{api}/auth/password", tags=["auth"])
-    def change_password(body: Dict[str, str], p: Principal = Depends(authenticate), s: Session = Depends(get_db)):
+    def change_password(body: dict[str, str], p: Principal = Depends(authenticate), s: Session = Depends(get_db)):
         if not sec.verify_password(body.get("current", ""), p.user.password_hash):
             raise HTTPException(403, "current password is wrong")
         bad = sec.password_problems(body.get("new", ""))
@@ -466,7 +482,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
         return scope_out(sc)
 
     @app.post(f"{api}/scopes/{{scope_id}}/validate", tags=["scopes"])
-    def validate_targets(scope_id: str, body: Dict[str, List[str]], p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
+    def validate_targets(scope_id: str, body: dict[str, list[str]], p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
         sc = get_or_404(s, ScopeRow, scope_id, "scope")
         scope = Scope.from_rules(sc.include, sc.exclude, sc.name, sc.allow_public)
         out = []
@@ -513,7 +529,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
         return scan_out(scan)
 
     @app.get(f"{api}/scans", tags=["scans"])
-    def list_scans(project_id: Optional[str] = None, limit: int = 50, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
+    def list_scans(project_id: str | None = None, limit: int = 50, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
         q = select(Scan).order_by(Scan.created_at.desc()).limit(min(limit, 200))
         if project_id:
             q = q.where(Scan.project_id == project_id)
@@ -553,9 +569,9 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
             raise HTTPException(422, "scans belong to different projects")
         return diff_scans(_scan_dict(s, a), _scan_dict(s, b))
 
-    def _scan_dict(s: Session, scan_id: str) -> Dict[str, Any]:
+    def _scan_dict(s: Session, scan_id: str) -> dict[str, Any]:
         """Rebuild the minimal dict diff_scans needs from stored rows."""
-        hosts: Dict[str, Dict[str, Any]] = {}
+        hosts: dict[str, dict[str, Any]] = {}
         for r in s.scalars(select(ScanResultRow).where(ScanResultRow.scan_id == scan_id)):
             a = s.get(Asset, r.asset_id)
             hosts[a.id] = {"address": a.address, "alive": True, "ports": r.data["ports"], "services": [], "certificates": [], "findings": []}
@@ -571,7 +587,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
         return {"hosts": list(hosts.values())}
 
     # ------------------------------------------------------------ assets
-    def _asset_detail(s: Session, a: Asset, scan_id: Optional[str] = None):
+    def _asset_detail(s: Session, a: Asset, scan_id: str | None = None):
         last = scan_id or s.scalars(select(ScanResultRow.scan_id).where(ScanResultRow.asset_id == a.id).order_by(ScanResultRow.created_at.desc()).limit(1)).first()
         svcs = s.scalars(select(ServiceRow).where(ServiceRow.asset_id == a.id, ServiceRow.scan_id == last)) if last else []
         certs = s.scalars(select(CertificateRow).where(CertificateRow.asset_id == a.id, CertificateRow.scan_id == last)) if last else []
@@ -584,7 +600,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
                 "findings": [_vuln_brief(v) for v in vulns]}
 
     @app.get(f"{api}/projects/{{project_id}}/assets", tags=["assets"])
-    def list_assets(project_id: str, status: Optional[str] = None, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
+    def list_assets(project_id: str, status: str | None = None, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
         q = select(Asset).where(Asset.project_id == project_id).order_by(Asset.address)
         if status:
             q = q.where(Asset.status == status)
@@ -618,7 +634,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
                 "first_seen": v.first_seen.isoformat(), "last_seen": v.last_seen.isoformat()}
 
     @app.get(f"{api}/projects/{{project_id}}/vulnerabilities", tags=["vulnerabilities"])
-    def list_vulns(project_id: str, severity: Optional[str] = None, status: Optional[str] = "open", asset: Optional[str] = None,
+    def list_vulns(project_id: str, severity: str | None = None, status: str | None = "open", asset: str | None = None,
                    p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
         q = select(Vulnerability).where(Vulnerability.project_id == project_id)
         if severity:
@@ -711,7 +727,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
 
     # ------------------------------------------------------------ audit
     @app.get(f"{api}/audit", tags=["audit"])
-    def audit_log(limit: int = 100, action: Optional[str] = None, p: Principal = Depends(require("audit.view")), s: Session = Depends(get_db)):
+    def audit_log(limit: int = 100, action: str | None = None, p: Principal = Depends(require("audit.view")), s: Session = Depends(get_db)):
         q = select(AuditLog).order_by(AuditLog.seq.desc()).limit(min(limit, 1000))
         if action:
             q = q.where(AuditLog.action == action)
@@ -735,7 +751,8 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
         svc.audit(s, p.name, "report.export", project_id, {"fmt": fmt, "findings": len(vulns)}, p.ip)
         if fmt == "json":
             return {"project_id": project_id, "generated_at": utcnow().isoformat() + "Z", "findings": vulns}
-        import csv, io
+        import csv
+        import io
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["asset", "port", "severity", "confidence", "verification", "risk_score", "status", "rule_id", "title", "remediation"])
@@ -772,7 +789,8 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
             content = _json.dumps({"report_id": rid, "kind": kind, **d}, ensure_ascii=False, indent=1).encode()
             media, ext = "application/json", "json"
         else:
-            import csv as _csv, io as _io
+            import csv as _csv
+            import io as _io
             buf = _io.StringIO()
             w = _csv.writer(buf)
             w.writerow(["asset", "port", "severity", "confidence", "verification", "risk_score", "status", "title", "remediation"])
@@ -825,7 +843,7 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
     return app
 
 
-def _ip_allowed(ip: str, allow: List[str]) -> bool:
+def _ip_allowed(ip: str, allow: list[str]) -> bool:
     try:
         a = ipaddress.ip_address(ip)
     except ValueError:

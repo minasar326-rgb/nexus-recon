@@ -1,6 +1,7 @@
 import pytest
+
 from nexus.engines.fingerprint import match_banner, parse_mysql_handshake
-from nexus.engines.risk import host_score, score_finding, service_findings, http_findings, tls_findings, vcmp, vtuple
+from nexus.engines.risk import host_score, http_findings, score_finding, service_findings, tls_findings, vcmp, vtuple
 from nexus.models import Certificate, Service
 
 

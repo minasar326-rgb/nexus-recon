@@ -4,14 +4,14 @@ from __future__ import annotations
 import csv
 import io
 import json
-from typing import Any, Dict
+from typing import Any
 
 
-def to_json(d: Dict[str, Any]) -> str:
+def to_json(d: dict[str, Any]) -> str:
     return json.dumps(d, indent=2, sort_keys=True, ensure_ascii=False)
 
 
-def findings_csv(d: Dict[str, Any]) -> str:
+def findings_csv(d: dict[str, Any]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["asset", "port", "severity", "confidence", "verification", "risk_score", "rule_id", "title",
@@ -27,7 +27,7 @@ def findings_csv(d: Dict[str, Any]) -> str:
     return buf.getvalue()
 
 
-def services_csv(d: Dict[str, Any]) -> str:
+def services_csv(d: dict[str, Any]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["asset", "port", "proto", "service", "product", "version", "tls", "confidence", "method"])

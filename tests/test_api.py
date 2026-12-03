@@ -1,9 +1,11 @@
 import time
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
-from nexus import security as sec, services as svc
+from nexus import security as sec
+from nexus import services as svc
 from nexus.api.app import Settings, create_app
 from nexus.db import AuditLog, Vulnerability
 from nexus.lab import Lab
@@ -62,7 +64,8 @@ def test_jwt_tampering_and_alg_none(env):
     tok = login(c, "admin").json()["access_token"]
     h, b, s_ = tok.split(".")
     assert c.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {h}.{b}.{s_[:-2]}xx"}).status_code == 401
-    import base64, json
+    import base64
+    import json
     none_h = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
     assert c.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {none_h}.{b}."}).status_code == 401
     expired = sec.jwt_encode({"sub": "x", "jti": "y", "exp": int(time.time()) - 5}, "x" * 40)
@@ -233,7 +236,8 @@ def test_scope_approval_gates_scans_and_full_flow(env):
 
 def test_findings_resolve_when_gone(env):
     import asyncio
-    from nexus.db import Asset, Scan
+
+    from nexus.db import Scan
     from nexus.runner import ScanPolicy, run_scan
     from nexus.scope import Scope
     app, c = env

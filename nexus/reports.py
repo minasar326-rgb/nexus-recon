@@ -7,15 +7,12 @@ Arabic PDFs are rendered with the bundled Noto Sans Arabic font (OFL 1.1).
 """
 from __future__ import annotations
 
-import csv
 import datetime as dt
 import hashlib
 import hmac
 import html
 import io
-import json
 from pathlib import Path
-from typing import Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -83,7 +80,7 @@ def report_data(s: Session, project_id: str) -> dict:
         status[v.status] = status.get(v.status, 0) + 1
     return {
         "project": {"id": p.id, "name": p.name, "description": p.description or ""},
-        "generated_at": dt.datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "assets_total": len(assets), "assets_active": sum(a.status == "active" for a in assets),
         "scans_completed": scans, "severity": sev, "status": status,
         "assets": [{"address": a.address, "hostnames": a.hostnames, "risk_score": a.risk_score, "status": a.status} for a in assets],
@@ -113,14 +110,14 @@ def render_html(d: dict, kind: str, lang: str, report_id: str = "") -> str:
     e = html.escape
     sev = d["severity"]
     rows = "".join(
-        f"<tr><td><span class='sev {v['severity']}'>{e(v['severity'])}</span></td><td>{e(v['asset'])}{':' + str(v['port']) if v['port'] else ''}</td>"
-        f"<td>{e(v['title'])}</td><td>{e(v['confidence'])}</td><td>{e(v['verification'])}</td><td>{v['risk_score']}</td><td>{e(v['status'])}</td></tr>"
+        f"<tr><td><span class='sev {v['severity']}'>{e(v['severity'])}</span></td><td>{e(v['asset'])}{':' + str(v['port']) if v['port'] else ''}</td>" +
+        (f"<td>{e(v['title'])}</td><td>{e(v['confidence'])}</td><td>{e(v['verification'])}</td><td>{v['risk_score']}</td><td>{e(v['status'])}</td></tr>")
         for v in d["findings"])
-    parts = [f"<html dir={'rtl' if rtl else 'ltr'} lang='{lang}'><head><meta charset='utf-8'><style>{_CSS}</style>"
-             f"<title>{e(d['project']['name'])} - {e(t['title_t'] if kind == 'technical' else t['title_e'])}</title></head><body>",
+    parts = [(f"<html dir={'rtl' if rtl else 'ltr'} lang='{lang}'><head><meta charset='utf-8'><style>{_CSS}</style>"
+              f"<title>{e(d['project']['name'])} - {e(t['title_t'] if kind == 'technical' else t['title_e'])}</title></head><body>"),
              f"<h1>NEXUS Recon</h1><div class='meta'>{e(t['title_t'] if kind == 'technical' else t['title_e'])}</div>",
-             f"<p><b>{t['project']}:</b> {e(d['project']['name'])} &nbsp; <b>{t['generated']}:</b> {d['generated_at']} &nbsp; "
-             f"<b>{t['assets']}:</b> {d['assets_active']}/{d['assets_total']} &nbsp; <b>{t['findings']}:</b> {sum(sev.values())} {t['open']}</p>",
+             (f"<p><b>{t['project']}:</b> {e(d['project']['name'])} &nbsp; <b>{t['generated']}:</b> {d['generated_at']} &nbsp; "
+              f"<b>{t['assets']}:</b> {d['assets_active']}/{d['assets_total']} &nbsp; <b>{t['findings']}:</b> {sum(sev.values())} {t['open']}</p>"),
              f"<h2>{t['severity']}</h2><table><tr>" + "".join(f"<th><span class='sev {k}'>{k}</span></th>" for k in sev) + "</tr><tr>"
              + "".join(f"<td>{n}</td>" for n in sev.values()) + "</tr></table>"]
     if kind == "executive":
@@ -161,6 +158,8 @@ def _shape(txt: str, lang: str) -> str:
 
 
 def render_pdf(d: dict, kind: str, lang: str, report_id: str = "") -> bytes:
+    import re
+
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
@@ -168,8 +167,6 @@ def render_pdf(d: dict, kind: str, lang: str, report_id: str = "") -> bytes:
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
-    import re
     font = "Helvetica"
     lat_font = "Helvetica"
     if _FONT_AR.is_file():
@@ -178,7 +175,7 @@ def render_pdf(d: dict, kind: str, lang: str, report_id: str = "") -> bytes:
     if _FONT_LAT.is_file():
         pdfmetrics.registerFont(TTFont("NotoLat", str(_FONT_LAT)))
         lat_font = "NotoLat"
-    from xml.sax.saxutils import escape as _esc
+    from xml.sax.saxutils import escape as _esc  # nosec B406 - string escaping only, no XML parsing
     t = L[lang]
     rtl = lang == "ar"
     _lat_run = re.compile(r"[!-~][!-~ ]*")          # printable ASCII runs (keep spaces inside the run)
@@ -247,7 +244,7 @@ def sign(secret: str, report_id: str, sha256_hex: str) -> str:
 
 
 def issue(s: Session, secret: str, project_id: str, kind: str, fmt: str, lang: str, actor: str,
-          content: bytes, findings: int, report_id: Optional[str] = None) -> Report:
+          content: bytes, findings: int, report_id: str | None = None) -> ReportRow:
     r = ReportRow(project_id=project_id, kind=kind, fmt=fmt, lang=lang, created_by=actor,
                sha256=hashlib.sha256(content).hexdigest(), findings=findings)
     if report_id:

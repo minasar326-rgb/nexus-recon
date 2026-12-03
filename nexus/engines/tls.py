@@ -6,10 +6,8 @@ import hashlib
 import ipaddress
 import ssl
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from cryptography.x509.oid import ExtensionOID, NameOID
 
@@ -115,21 +113,21 @@ def parse_certificate(der: bytes, port: int, host: str, check_host: bool = True)
     )
 
 
-async def _handshake(host: str, port: int, ctx: ssl.SSLContext, sni: Optional[str], timeout: float):
+async def _handshake(host: str, port: int, ctx: ssl.SSLContext, sni: str | None, timeout: float):
     r, w = await asyncio.wait_for(
         asyncio.open_connection(host, port, ssl=ctx, server_hostname=sni or host,
                                 ssl_handshake_timeout=timeout), timeout + 1)
     return r, w
 
 
-async def probe_protocol(host: str, port: int, name: str, sni: Optional[str], timeout: float) -> str:
+async def probe_protocol(host: str, port: int, name: str, sni: str | None, timeout: float) -> str:
     v = VERSIONS[name]
     try:
         ctx = _ctx(False, v, v)
     except (ValueError, ssl.SSLError):
         return "untestable"
     try:
-        r, w = await _handshake(host, port, ctx, sni, timeout)
+        _r, w = await _handshake(host, port, ctx, sni, timeout)
         w.close()
         return "supported"
     except ssl.SSLError as e:
@@ -141,11 +139,11 @@ async def probe_protocol(host: str, port: int, name: str, sni: Optional[str], ti
         return "not-supported"
 
 
-async def analyze_tls(host: str, port: int, sni: Optional[str] = None, timeout: float = 4.0) -> Optional[Certificate]:
+async def analyze_tls(host: str, port: int, sni: str | None = None, timeout: float = 4.0) -> Certificate | None:
     """Return a Certificate record (with protocol matrix) or None when the port does not speak TLS."""
     sni = sni or (None if _is_ip(host) else host)
     try:
-        r, w = await _handshake(host, port, _ctx(False), sni, timeout)
+        _r, w = await _handshake(host, port, _ctx(False), sni, timeout)
     except (ssl.SSLError, asyncio.TimeoutError, OSError):
         return None
     try:
@@ -162,7 +160,7 @@ async def analyze_tls(host: str, port: int, sni: Optional[str] = None, timeout: 
     cert.negotiated_protocol, cert.negotiated_cipher = proto, cipher
     # trust-chain check against the system store (separate verifying handshake)
     try:
-        r2, w2 = await _handshake(host, port, _ctx(True), sni or host, timeout)
+        _r2, w2 = await _handshake(host, port, _ctx(True), sni or host, timeout)
         w2.close()
         cert.chain_valid = True
     except ssl.SSLCertVerificationError as e:

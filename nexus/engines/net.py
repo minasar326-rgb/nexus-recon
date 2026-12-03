@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import errno
 import time
-from typing import Optional, Tuple
 
 
 class RateLimiter:
@@ -20,8 +19,7 @@ class RateLimiter:
             return
         async with self._lock:
             now = time.monotonic()
-            if self._next < now:
-                self._next = now
+            self._next = max(self._next, now)
             delay = self._next - now
             self._next += 1.0 / self.rate
         if delay > 0:
@@ -31,7 +29,7 @@ class RateLimiter:
 UNREACHABLE = {errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, getattr(errno, "EHOSTDOWN", -1)}
 
 
-async def tcp_probe(host: str, port: int, timeout: float) -> Tuple[str, str, Optional[float]]:
+async def tcp_probe(host: str, port: int, timeout: float) -> tuple[str, str, float | None]:
     """One TCP connect attempt. Returns (state, reason, rtt_ms).
 
     open     connect() succeeded
@@ -40,7 +38,7 @@ async def tcp_probe(host: str, port: int, timeout: float) -> Tuple[str, str, Opt
     """
     t0 = time.monotonic()
     try:
-        r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+        _r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
     except asyncio.TimeoutError:
         return "filtered", "no-response", None
     except ConnectionRefusedError:
@@ -56,5 +54,5 @@ async def tcp_probe(host: str, port: int, timeout: float) -> Tuple[str, str, Opt
     try:
         await w.wait_closed()
     except Exception:
-        pass
+        pass  # nosec B110 - best-effort close; failure is harmless
     return "open", "connect-ok", rtt

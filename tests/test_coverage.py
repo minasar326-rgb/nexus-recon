@@ -1,11 +1,11 @@
 """Targeted coverage tests for pure helpers and error paths."""
 import asyncio
-import socket
 
 import pytest
 
-from nexus.engines import discovery, http as httpeng, net, tls
+from nexus.engines import discovery, net, tls
 from nexus.engines import dns as dnseng
+from nexus.engines import http as httpeng
 from nexus.runner import ScanPolicy, _is_ip, _resolve_host
 
 
@@ -106,6 +106,7 @@ def test_tls_helpers():
 def test_parse_certificate_lab():
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
+
     from nexus.lab import make_self_signed
     pem, _key = make_self_signed("test.local")
     der = x509.load_pem_x509_certificate(pem).public_bytes(serialization.Encoding.DER)
@@ -141,6 +142,7 @@ class A:
 
 def _lab_dict():
     import asyncio
+
     from nexus.lab import Lab
     from nexus.runner import run_scan
     from nexus.scope import Scope
@@ -172,6 +174,7 @@ def test_cli_load_scope_excludes(tmp_path):
 
 def test_cli_print_result_and_diff(tmp_path, capsys):
     import json
+
     from nexus import cli
     d = _lab_dict()
     cli.print_result(d, verbose=True)
@@ -225,6 +228,7 @@ def test_dns_intel_fake_resolver():
 
 def test_tls_ec_certificate():
     import datetime
+
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -359,7 +363,7 @@ def test_cli_serve_invocation(monkeypatch):
         def run(app, host, port, log_level):
             called["args"] = (host, port, log_level)
 
-    import sys, types
+    import sys
     monkeypatch.setitem(sys.modules, "uvicorn", FakeUvicorn)
     rc = cli.cmd_serve(A(database=None, host="127.0.0.1", port=8123))
     assert rc == 0 and called["args"] == ("127.0.0.1", 8123, "info")

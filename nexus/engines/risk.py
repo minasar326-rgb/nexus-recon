@@ -8,21 +8,21 @@ Scoring (deterministic, documented in docs/risk-model.md):
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from ..models import Certificate, Evidence, Finding, Host, SEVERITY_RANK, Service
+from ..models import SEVERITY_RANK, Certificate, Evidence, Finding, Host, Service
 
 BASE = {"info": 0, "low": 15, "medium": 40, "high": 70, "critical": 90}
 CONF = {"low": 0.55, "medium": 0.8, "high": 1.0}
 EOL_NOTE = "End-of-life software no longer receives security fixes."
 
 
-def vtuple(v: str) -> Tuple[int, ...]:
+def vtuple(v: str) -> tuple[int, ...]:
     nums = re.findall(r"\d+", v.split("p")[0] if re.match(r"^\d+\.\d+p\d", v) else v)
     return tuple(int(n) for n in nums[:4])
 
 
-def vcmp(a: str, b: Tuple[int, ...]) -> int:
+def vcmp(a: str, b: tuple[int, ...]) -> int:
     ta = vtuple(a)
     n = max(len(ta), len(b))
     ta2, tb2 = ta + (0,) * (n - len(ta)), b + (0,) * (n - len(b))
@@ -40,14 +40,14 @@ def score_finding(f: Finding, exposed_public: bool = False) -> int:
     return f.risk_score
 
 
-def host_score(findings: List[Finding]) -> int:
+def host_score(findings: list[Finding]) -> int:
     scores = sorted((f.risk_score for f in findings), reverse=True)
     if not scores:
         return 0
     return int(min(100, round(scores[0] + 0.25 * sum(scores[1:5]))))
 
 
-def _mk(rule, title, sev, conf, asset, port, cat, desc, fix, ev: List[Evidence], refs=None,
+def _mk(rule, title, sev, conf, asset, port, cat, desc, fix, ev: list[Evidence], refs=None,
         verification="observed", retest=""):
     return Finding(rule, title, sev, conf, asset, port, cat, desc, fix, ev, refs or [], verification, retest)
 
@@ -68,8 +68,8 @@ DATABASES = {"mysql", "postgresql", "mssql", "oracle", "mongodb", "redis", "memc
              "couchdb", "db2", "zookeeper", "kafka", "amqp"}
 
 
-def service_findings(host: str, s: Service) -> List[Finding]:
-    out: List[Finding] = []
+def service_findings(host: str, s: Service) -> list[Finding]:
+    out: list[Finding] = []
     n, p = s.name, s.port
     ev = s.evidence or _ev("connect", f"tcp/{p} open; service guess {n} ({s.method})", "portscan")
     conf = s.confidence
@@ -82,7 +82,7 @@ def service_findings(host: str, s: Service) -> List[Finding]:
                        "The FTP server accepts the 'anonymous' account.", "Disable anonymous access unless it is intended.",
                        _ev("ftp", "USER anonymous -> 230 login ok", "fingerprint"), retest=f"ftp {host} {p}  (user: anonymous)"))
     if n in REMOTE_ADMIN:
-        sev = "high" if n in ("rdp", "vnc", "smb") and False else "medium"
+        sev = "medium"  # exposed remote-admin service; raise to high when internet-facing context is added
         out.append(_mk(f"svc.{n}.exposed", f"{REMOTE_ADMIN[n]} reachable on the network", sev, conf, host, p, "exposure",
                        f"{REMOTE_ADMIN[n]} is reachable; these services are frequent targets and should not be exposed beyond management networks.",
                        "Restrict by firewall to management hosts / VPN; require strong authentication and patching.", ev,
@@ -110,7 +110,7 @@ def service_findings(host: str, s: Service) -> List[Finding]:
     return out
 
 
-def version_findings(host: str, s: Service, ev: List[Evidence]) -> List[Finding]:
+def version_findings(host: str, s: Service, ev: list[Evidence]) -> list[Finding]:
     out = []
     prod, ver, p = s.product.lower(), s.version, s.port
     if not ver:
@@ -161,8 +161,8 @@ def version_findings(host: str, s: Service, ev: List[Evidence]) -> List[Finding]
 
 
 # ---------------------------------------------------------------- TLS rules
-def tls_findings(host: str, c: Certificate, hostname_scan: bool) -> List[Finding]:
-    out: List[Finding] = []
+def tls_findings(host: str, c: Certificate, hostname_scan: bool) -> list[Finding]:
+    out: list[Finding] = []
     p = c.port
     cev = _ev("tls-cert", f"subject={c.subject}; issuer={c.issuer}; not_after={c.not_after}; sha256={c.sha256[:16]}", "tls")
     if c.days_left < 0:
@@ -206,8 +206,8 @@ def tls_findings(host: str, c: Certificate, hostname_scan: bool) -> List[Finding
 
 
 # ---------------------------------------------------------------- HTTP rules
-def http_findings(host: str, h: Dict[str, Any], https_open: bool) -> List[Finding]:
-    out: List[Finding] = []
+def http_findings(host: str, h: dict[str, Any], https_open: bool) -> list[Finding]:
+    out: list[Finding] = []
     if h.get("error") or "status" not in h:
         return out
     p, hd, tls = h["port"], h["headers"], h["scheme"] == "https"
@@ -306,9 +306,9 @@ def http_findings(host: str, h: Dict[str, Any], https_open: bool) -> List[Findin
     return out
 
 
-def assess_host(host: Host, hostname_scan: bool = False) -> List[Finding]:
+def assess_host(host: Host, hostname_scan: bool = False) -> list[Finding]:
     https_open = any(s.tls or s.name == "https" for s in host.services)
-    fs: List[Finding] = []
+    fs: list[Finding] = []
     for s in host.services:
         fs += service_findings(host.address, s)
     for c in host.certificates:

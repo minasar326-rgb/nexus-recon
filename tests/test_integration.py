@@ -1,7 +1,11 @@
-import asyncio, json, ssl
+import asyncio
+import ssl
+
 import pytest
-from nexus.engines import http as httpeng, tls as tlseng
-from nexus.engines.correlate import diff_scans, dedupe_findings
+
+from nexus.engines import http as httpeng
+from nexus.engines import tls as tlseng
+from nexus.engines.correlate import dedupe_findings, diff_scans
 from nexus.engines.portscan import scan_ports
 from nexus.lab import Lab, make_self_signed, score
 from nexus.runner import ScanPolicy, run_scan

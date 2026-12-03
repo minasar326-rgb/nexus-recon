@@ -9,11 +9,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Optional
 
-from sqlalchemy import (JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Table, Text,
-                        UniqueConstraint, create_engine, event)
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Table, Text, UniqueConstraint, create_engine, event
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 
 def utcnow() -> dt.datetime:
@@ -57,12 +55,12 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
-    locked_until: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
-    mfa_secret: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    locked_until: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    mfa_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
-    last_login_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+    last_login_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
     roles: Mapped[list[Role]] = relationship(secondary=user_roles, lazy="selectin")
 
     @property
@@ -89,8 +87,8 @@ class ApiKey(Base):
     prefix: Mapped[str] = mapped_column(String(12))
     key_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
-    expires_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
-    last_used_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
@@ -115,8 +113,8 @@ class ScopeRow(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")   # pending | approved | revoked
     justification: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(32))
-    approved_by: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
-    approved_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    approved_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -150,8 +148,8 @@ class Scan(Base):
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     created_by: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
-    started_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
-    finished_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
     progress: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
@@ -220,7 +218,7 @@ class Vulnerability(Base):
     __table_args__ = (UniqueConstraint("project_id", "fingerprint"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
-    asset_id: Mapped[Optional[str]] = mapped_column(ForeignKey("assets.id"), nullable=True, index=True)
+    asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True, index=True)
     asset_label: Mapped[str] = mapped_column(String(255))
     fingerprint: Mapped[str] = mapped_column(String(32))
     rule_id: Mapped[str] = mapped_column(String(96))
@@ -229,7 +227,7 @@ class Vulnerability(Base):
     confidence: Mapped[str] = mapped_column(String(8))
     verification: Mapped[str] = mapped_column(String(16))      # observed | inferred
     category: Mapped[str] = mapped_column(String(16))
-    port: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     description: Mapped[str] = mapped_column(Text)
     remediation: Mapped[str] = mapped_column(Text)
     retest: Mapped[str] = mapped_column(Text, default="")
@@ -241,7 +239,7 @@ class Vulnerability(Base):
     last_seen_scan: Mapped[str] = mapped_column(String(32))
     first_seen: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
     last_seen: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
-    resolved_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+    resolved_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class EvidenceRow(Base):
@@ -276,7 +274,7 @@ class ReportRow(Base):
     __tablename__ = "reports"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
-    scan_id: Mapped[Optional[str]] = mapped_column(ForeignKey("scans.id"), nullable=True)
+    scan_id: Mapped[str | None] = mapped_column(ForeignKey("scans.id"), nullable=True)
     kind: Mapped[str] = mapped_column(String(16))       # technical | executive
     fmt: Mapped[str] = mapped_column(String(8))         # json | csv | html | pdf
     lang: Mapped[str] = mapped_column(String(4), default="ar")

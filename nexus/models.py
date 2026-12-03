@@ -9,7 +9,7 @@ import hashlib
 import json
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
@@ -38,7 +38,7 @@ class PortResult:
     proto: str                # tcp
     state: str                # open | closed | filtered
     reason: str               # syn-ack(connect-ok) | conn-refused | no-response | unreachable
-    rtt_ms: Optional[float] = None
+    rtt_ms: float | None = None
 
 
 @dataclass
@@ -52,8 +52,8 @@ class Service:
     banner: str = ""
     confidence: str = "low"   # low | medium | high
     method: str = "port-guess"  # banner-match | probe-match | port-guess
-    info: Dict[str, str] = field(default_factory=dict)   # e.g. {"auth": "none"}
-    evidence: List[Evidence] = field(default_factory=list)
+    info: dict[str, str] = field(default_factory=dict)   # e.g. {"auth": "none"}
+    evidence: list[Evidence] = field(default_factory=list)
 
     @property
     def id(self) -> str:
@@ -65,7 +65,7 @@ class Certificate:
     port: int
     subject: str
     issuer: str
-    sans: List[str]
+    sans: list[str]
     not_before: str
     not_after: str
     days_left: int
@@ -76,9 +76,9 @@ class Certificate:
     self_signed: bool
     chain_valid: bool
     chain_error: str
-    hostname_match: Optional[bool]
+    hostname_match: bool | None
     sha256: str
-    protocols: Dict[str, str] = field(default_factory=dict)   # "TLSv1.2": "supported"|"not-supported"|"untestable"
+    protocols: dict[str, str] = field(default_factory=dict)   # "TLSv1.2": "supported"|"not-supported"|"untestable"
     negotiated_protocol: str = ""
     negotiated_cipher: str = ""
 
@@ -98,16 +98,16 @@ class Finding:
     severity: str
     confidence: str           # low | medium | high
     asset: str
-    port: Optional[int]
+    port: int | None
     category: str             # service | tls | http | dns | exposure | version
     description: str
     remediation: str
-    evidence: List[Evidence] = field(default_factory=list)
-    refs: List[str] = field(default_factory=list)
+    evidence: list[Evidence] = field(default_factory=list)
+    refs: list[str] = field(default_factory=list)
     verification: str = "observed"   # observed (directly measured) | inferred (version/port based)
     retest: str = ""                 # safe retest instruction
     risk_score: int = 0
-    reasons: List[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
 
     @property
     def fingerprint(self) -> str:
@@ -118,17 +118,17 @@ class Finding:
 @dataclass
 class Host:
     address: str
-    hostnames: List[str] = field(default_factory=list)
+    hostnames: list[str] = field(default_factory=list)
     alive: bool = False
     discovery_reason: str = ""
     mac: str = ""
     vendor: str = ""
     os_hint: str = ""
-    ports: List[PortResult] = field(default_factory=list)
-    services: List[Service] = field(default_factory=list)
-    certificates: List[Certificate] = field(default_factory=list)
-    http: List[Dict[str, Any]] = field(default_factory=list)
-    findings: List[Finding] = field(default_factory=list)
+    ports: list[PortResult] = field(default_factory=list)
+    services: list[Service] = field(default_factory=list)
+    certificates: list[Certificate] = field(default_factory=list)
+    http: list[dict[str, Any]] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
     risk_score: int = 0
 
     @property
@@ -139,9 +139,9 @@ class Host:
 @dataclass
 class DomainResult:
     domain: str
-    records: List[DnsRecord] = field(default_factory=list)
-    findings: List[Finding] = field(default_factory=list)
-    addresses: List[str] = field(default_factory=list)
+    records: list[DnsRecord] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    addresses: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -150,16 +150,16 @@ class ScanResult:
     scan_id: str
     started_at: str
     finished_at: str
-    policy: Dict[str, Any]
-    scope: Dict[str, Any]
-    targets: List[str]
-    hosts: List[Host] = field(default_factory=list)
-    domains: List[DomainResult] = field(default_factory=list)
-    graph: Dict[str, Any] = field(default_factory=dict)
-    summary: Dict[str, Any] = field(default_factory=dict)
-    notes: List[str] = field(default_factory=list)
+    policy: dict[str, Any]
+    scope: dict[str, Any]
+    targets: list[str]
+    hosts: list[Host] = field(default_factory=list)
+    domains: list[DomainResult] = field(default_factory=list)
+    graph: dict[str, Any] = field(default_factory=dict)
+    summary: dict[str, Any] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         # add computed ids
         for h, hd in zip(self.hosts, d["hosts"]):
