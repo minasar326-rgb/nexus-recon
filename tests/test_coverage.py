@@ -131,3 +131,150 @@ def test_runner_helpers():
     assert _is_ip("10.0.0.1") and not _is_ip("host")
     assert run(_resolve_host("localhost"))
     assert run(_resolve_host("nonexistent-host-nx.invalid")) == []
+
+
+# ---------------------------------------------------------------- cli
+class A:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def _lab_dict():
+    import asyncio
+    from nexus.lab import Lab
+    from nexus.runner import run_scan
+    from nexus.scope import Scope
+
+    async def go():
+        async with Lab() as lab:
+            r = await run_scan(["127.0.0.1"], Scope.from_rules(["127.0.0.1"]),
+                               ScanPolicy(ports=lab.port_spec, dns=False, timeout=1.0))
+            return r.to_dict()
+    return asyncio.run(go())
+
+
+def test_cli_doctor(capsys):
+    from nexus import cli
+    assert cli.cmd_doctor(A()) in (0, 1)
+    out = capsys.readouterr().out
+    assert "NEXUS Recon" in out and "openssl" in out
+
+
+def test_cli_load_scope_excludes(tmp_path):
+    from nexus import cli
+    sc = cli.load_scope(A(target=["127.0.0.1"], exclude=["127.0.0.2"], allow_public=True, scope=None))
+    assert sc.allow_public and len(sc.excludes) == 1
+    f = tmp_path / "scope.txt"
+    f.write_text("127.0.0.0/24\n")
+    sc2 = cli.load_scope(A(target=[], exclude=None, allow_public=False, scope=str(f)))
+    assert sc2.allows("127.0.0.9")
+
+
+def test_cli_print_result_and_diff(tmp_path, capsys):
+    import json
+    from nexus import cli
+    d = _lab_dict()
+    cli.print_result(d, verbose=True)
+    out = capsys.readouterr().out
+    assert "127.0.0.1" in out and "open" in out
+    old, new = tmp_path / "a.json", tmp_path / "b.json"
+    old.write_text(json.dumps(d))
+    d2 = _lab_dict()
+    new.write_text(json.dumps(d2))
+    assert cli.cmd_diff(A(old=str(old), new=str(new), format="text")) == 0
+    out = capsys.readouterr().out
+    assert "Attack-surface changes" in out
+    assert cli.cmd_diff(A(old=str(old), new=str(new), format="json")) == 0
+    assert '"summary"' in capsys.readouterr().out
+
+
+def test_cli_scan_bad_policy(capsys):
+    from nexus import cli
+    rc = cli.cmd_scan(A(target=["127.0.0.1"], scope=None, exclude=None, allow_public=False, yes=True,
+                        policy="nope", ports=None, timeout=None, rate=None, active=False,
+                        no_discovery=False, no_dns=False, no_http=False, no_tls=False,
+                        dns_server="", quiet=True, format="json", verbose=False, fail_on=None))
+    assert rc == 2
+    assert "unknown policy" in capsys.readouterr().err
+
+
+def test_dns_intel_fake_resolver():
+    from nexus.engines import dns as d
+
+    async def fake(name, rtype):
+        name = name.lower()
+        if rtype == "A" and name == "corp.test":
+            return [("10.0.0.5", 300)]
+        if rtype == "A" and name.startswith("nexus-nx-"):          # wildcard answer
+            return [("10.0.0.99", 60)]
+        if rtype == "MX":
+            return [("10 mail.corp.test.", 300)]
+        if rtype == "TXT":
+            return [("v=spf1 +all", 300)]                            # deliberately weak SPF
+        if rtype == "CNAME":
+            return [("gone.target.test.", 300)]                      # dangling
+        raise LookupError("NoAnswer")
+
+    r = run(d.dns_intel("corp.test", fake, None, active=False))
+    rules = {f.rule_id for f in r.findings}
+    assert "dns.wildcard" in rules and "dns.cname.dangling" in rules
+    assert any("spf" in x for x in rules)
+    assert r.addresses == ["10.0.0.5"]
+    assert any(rec.rtype == "MX" for rec in r.records)
+
+
+def test_tls_ec_certificate():
+    import datetime
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ec.test")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=30)).sign(key, hashes.SHA256()))
+    der = cert.public_bytes(serialization.Encoding.DER)
+    c = tls.parse_certificate(der, 443, "ec.test")
+    assert c.key_type.startswith("EC-") and c.key_bits == 256
+    assert c.self_signed and "ec.test" in c.subject
+
+
+def test_cli_remote_parser_builds():
+    from nexus import cli
+    p = cli.remote_parser()
+    a = p.parse_args(["scan", "status", "someid"])
+    assert a.scan == "someid"
+
+
+
+def test_client_config_and_table(tmp_path, monkeypatch, capsys):
+    from nexus import client as cl
+    conf = tmp_path / "conf.json"
+    monkeypatch.setattr(cl, "CONF", conf)
+    assert cl._load() == {}
+    cl._save({"url": "http://x", "token": "t"})
+    assert cl._load()["token"] == "t"
+    assert oct(conf.stat().st_mode & 0o777) == "0o600"
+    cl._table([], ["a", "b"])
+    assert "(none)" in capsys.readouterr().out
+    cl._table([{"sev": "high", "n": 3}], ["sev", "n"])
+    out = capsys.readouterr().out
+    assert "SEV" in out and "high" in out
+
+
+def test_client_builder(monkeypatch):
+    from nexus import client as cl
+    monkeypatch.setattr(cl, "CONF", __import__("pathlib").Path("/nonexistent-dir-x/none.json"))
+    monkeypatch.setenv("NEXUS_URL", "http://127.0.0.1:9000")
+    monkeypatch.setenv("NEXUS_API_KEY", "k" * 32)
+    c = cl._client()
+    assert str(c.base_url).rstrip("/") == "http://127.0.0.1:9000/api/v1"
+    assert c.headers["x-api-key"] == "k" * 32
+    monkeypatch.delenv("NEXUS_URL")
+    monkeypatch.delenv("NEXUS_API_KEY")
+    import pytest as _p
+    with _p.raises(SystemExit):
+        cl._client()
