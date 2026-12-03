@@ -65,7 +65,7 @@ def test_static_app_and_headers(env):
     assert r.status_code == 200 and b"NEXUS" in r.content
     assert "content-security-policy" in r.headers and "default-src 'self'" in r.headers["content-security-policy"]
     assert r.headers.get("cache-control") == "no-cache"
-    for asset in ("app.js", "i18n.js", "style.css"):
+    for asset in ("app.js", "i18n.js", "style.css", "favicon.svg", "fonts/ibm-plex-sans-arabic-arabic-400-normal.woff2"):
         r = c.get(f"/app/{asset}")
         assert r.status_code == 200 and "default-src 'self'" in r.headers.get("content-security-policy", ""), asset
     # SPA deep link falls back to index.html

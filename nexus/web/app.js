@@ -22,6 +22,21 @@ const svgn = (tag, attrs, ...kids) => {
   for (const c of kids) if (c != null) e.append(c.nodeType ? c : document.createTextNode(String(c)));
   return e;
 };
+const ICON = {
+  dashboard: "M4 4h6v7H4zM14 4h6v4h-6zM14 12h6v8h-6zM4 15h6v5H4z", projects: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  scopes: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4", assets: "M4 5h16v5H4zM4 14h16v5H4zM8 7.5h.01M8 16.5h.01", scans: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 12l6-6M12 12h.01",
+  "scan/new": "M12 5v14M5 12h14", vulns: "M12 3l10 18H2zM12 10v5M12 18h.01", topology: "M5 6h.01M19 6h.01M12 18h.01M5 6l7 12M19 6l-7 12M5 6h14",
+  changes: "M7 4v16M7 4L3 8M7 4l4 4M17 20V4M17 20l-4-4M17 20l4-4", reports: "M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7",
+  users: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20c0-3.5 3-5 6-5s6 1.5 6 5M17 11a2.5 2.5 0 1 0 0-5M21 19c0-2.5-1.5-4-4-4.5", audit: "M5 4h14v16H5zM9 9h6M9 13h6M9 17h3",
+  settings: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2", lock: "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
+};
+const icon = (k, cls) => svgn("svg", { viewBox: "0 0 24 24", class: cls || "" }, svgn("path", { d: ICON[k] || ICON.dashboard }));
+const logo = () => svgn("svg", { viewBox: "0 0 40 40", class: "logo" },
+  svgn("defs", {}, (() => { const g = svgn("linearGradient", { id: "lg", x1: "0", y1: "0", x2: "1", y2: "1" }); g.append(svgn("stop", { offset: "0", "stop-color": "#f7dc8d" }), svgn("stop", { offset: "1", "stop-color": "#b8862b" })); return g; })()),
+  svgn("path", { d: "M20 3l15 6v10c0 9-6.5 15-15 18C11.500 34 5 28 5 19V9z", fill: "rgba(232,184,74,.08)", stroke: "url(#lg)", "stroke-width": "1.8" }),
+  svgn("path", { d: "M13 26V14l14 12V14", fill: "none", stroke: "url(#lg)", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+  svgn("circle", { cx: "27", cy: "14", r: "2", fill: "#ff4560" }));
+const brandBlock = () => h("div", { class: "brand" }, logo(), h("span", { class: "bt" }, h("b", {}, "NEXUS"), " RECON", h("small", {}, t("tagline"))));
 const badge = (txt, cls) => h("span", { class: "badge b-" + (cls || txt) }, t(txt) === txt ? txt : t(txt));
 const sev = (s) => badge(s, s);
 const when = (s) => (s ? String(s).replace("T", " ").slice(0, 19) : "");
@@ -60,8 +75,9 @@ function shell(route, content) {
     h("option", { value: "" }, "— " + t("project") + " —"), projects.map((p) => h("option", { value: p.id, selected: p.id === project }, p.name)));
   const active = (r) => (r === "scan/new" ? route === r : r === "scans" ? route === "scans" || (route.startsWith("scan/") && route !== "scan/new") : route.startsWith(r));
   return h("div", { class: "layout" },
-    h("aside", { class: "side" }, h("div", { class: "brand" }, "NEXUS Recon", h("small", {}, t("tagline"))),
-      h("nav", { class: "nav" }, NAV.map(([k, r]) => h("a", { href: "#/" + r, class: active(r) ? "on" : "" }, t(k))))),
+    h("aside", { class: "side" }, brandBlock(),
+      h("nav", { class: "nav" }, NAV.map(([k, r]) => h("a", { href: "#/" + r, class: active(r) ? "on" : "" }, icon(r), t(k)))),
+      h("div", { class: "sidefoot" }, h("span", { class: "pulse" }), t("live"))),
     h("div", { class: "main" }, h("div", { class: "warnbanner" }, t("legal")),
       h("div", { class: "top" }, psel, h("span", { class: "sp" }), h("span", { class: "chip" }, me ? me.username + " · " + me.roles.join(",") : ""),
         h("button", { class: "lang", onclick: () => { lang = lang === "ar" ? "en" : "ar"; localStorage.setItem("nx_lang", lang); render(); } }, t("lang")),
@@ -102,23 +118,34 @@ pages.login = async () => {
     } catch (e) { msg.replaceChildren(err(e)); }
   };
   [u, p, o].forEach((i) => i.addEventListener("keydown", (e) => e.key === "Enter" && go()));
-  box.append(h("h1", {}, "NEXUS Recon"), h("div", { class: "sub" }, t("tagline")), msg, h("label", {}, t("username")), u, h("label", {}, t("password")), p,
+  box.append(h("h1", {}, t("login")), h("div", { class: "sub" }, t("tagline")), msg, h("label", {}, t("username")), u, h("label", {}, t("password")), p,
     h("label", {}, t("totp")), o, h("p", { class: "row" }, h("button", { onclick: go }, t("login")),
       h("button", { class: "lang", onclick: () => { lang = lang === "ar" ? "en" : "ar"; localStorage.setItem("nx_lang", lang); render(); } }, t("lang"))),
     h("div", { class: "sub" }, t("legal")));
-  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-  return box;
+  document.documentElement.lang = lang; document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  const radar = h("div", { class: "radar" }, [[30, 38], [62, 22], [48, 66], [75, 58]].map(([x, y], n) => { const b = h("i", { class: "blip" }); b.style.left = x + "%"; b.style.top = y + "%"; b.style.animationDelay = n * 0.5 + "s"; return b; }));
+  const hero = h("section", { class: "hero" }, brandBlock(), h("h2", {}, t("hero1"), h("br", {}), h("em", {}, t("hero2"))), h("p", {}, t("herosub")),
+    h("div", { class: "tags" }, ["t1", "t2", "t3"].map((k) => h("span", { class: "chip" }, t(k)))), radar);
+  return h("div", { class: "auth" }, hero, h("div", { class: "formside" }, box));
 };
 
+const SEVC = { critical: "#ff4560", high: "#ff8a3d", medium: "#f2c14e", low: "#37d69a", info: "#7b88a8" };
+function donut(sv) {
+  const tot = SEV.reduce((n, s) => n + (sv[s] || 0), 0); let acc = 0; const stops = [];
+  for (const s of SEV) { const v = sv[s] || 0; if (!v) continue; const a0 = (acc / tot) * 360; acc += v; stops.push(`${SEVC[s]} ${a0}deg ${(acc / tot) * 360}deg`); }
+  const e = h("div", { class: "donut" }, h("b", {}, tot, h("small", {}, t("openfindings"))));
+  e.style.background = tot ? `conic-gradient(${stops.join(",")})` : "rgba(255,255,255,.08)";
+  return e;
+}
 pages.dashboard = async () => {
   if (!project) return [head(t("dashboard")), needProject()];
   const d = await GET(`/projects/${project}/dashboard`); const max = Math.max(1, ...Object.values(d.severity));
   return [head(t("dashboard")),
     h("div", { class: "grid g4" }, [[t("totalassets"), d.assets_total], [t("activeassets"), d.assets_active], [t("gone2"), d.assets_disappeared], [t("openfindings"), d.open_findings]]
-      .map(([l, n]) => h("div", { class: "card" }, h("div", { class: "stat" }, n, h("small", {}, l))))),
+      .map(([l, n], k) => h("div", { class: "card" + (k === 3 ? " k-red" : "") }, icon(["assets", "scans", "changes", "vulns"][k], "ki"), h("div", { class: "stat" }, n, h("small", {}, l))))),
     h("div", { class: "grid g2" },
-      h("div", { class: "card" }, h("h2", {}, t("severity")), SEV.map((s) => h("div", { class: "sevrow" }, h("span", { class: "lab" }, sev(s)),
-        h("div", { class: "bar" }, (() => { const i = h("i", {}); i.style.width = (d.severity[s] / max) * 100 + "%"; i.style.background = `var(--${s})`; return i; })()), h("span", { class: "n" }, d.severity[s])))),
+      h("div", { class: "card" }, h("h2", {}, t("severity")), h("div", { class: "sevwrap" }, donut(d.severity), h("div", { class: "list" }, SEV.map((s) => h("div", { class: "sevrow" }, h("span", { class: "lab" }, sev(s)),
+        h("div", { class: "bar" }, (() => { const i = h("i", {}); i.style.width = (d.severity[s] / max) * 100 + "%"; i.style.background = `var(--${s})`; return i; })()), h("span", { class: "n" }, d.severity[s])))))),
       h("div", { class: "card" }, h("h2", {}, t("topassets")), table([{ label: t("address"), key: "address" }, { label: t("risk"), cell: (r) => riskbar(r.risk_score) }], d.top_assets, (r) => (location.hash = "#/asset/" + r.id)))),
     h("div", { class: "card" }, h("h2", {}, t("newest")), table(vulnCols(), d.newest_findings, (r) => (location.hash = "#/vuln/" + r.id))),
     h("div", { class: "card" }, h("h2", {}, t("recent")), table(scanCols(), d.recent_scans, (r) => (location.hash = "#/scan/" + r.id)))];
@@ -194,7 +221,8 @@ pages.scan = async (id) => {
   const s = await GET(`/scans/${id}`);
   const body = [head("Scan " + id.slice(0, 8), s.targets.join(", ")),
     h("div", { class: "card" }, h("dl", { class: "kv" }, h("dt", {}, t("status")), h("dd", {}, badge(s.status, s.status)), h("dt", {}, t("policy")), h("dd", {}, s.policy),
-      h("dt", {}, t("progress")), h("dd", {}, s.progress.hosts ? `${s.progress.done || 0}/${s.progress.alive || 0} alive of ${s.progress.hosts}` : "-"), h("dt", {}, t("digest")), h("dd", {}, mono(s.digest || "-")),
+      h("dt", {}, t("progress")), h("dd", {}, s.progress.hosts ? `${s.progress.done || 0}/${s.progress.alive || 0} alive of ${s.progress.hosts}` : "-",
+        ["queued", "running"].includes(s.status) ? h("div", { class: "progress" }, (() => { const i = h("i", {}); i.style.width = s.progress.alive ? Math.min(100, ((s.progress.done || 0) / s.progress.alive) * 100) + "%" : "35%"; return i; })()) : null), h("dt", {}, t("digest")), h("dd", {}, mono(s.digest || "-")),
       s.error ? [h("dt", {}, t("error")), h("dd", {}, s.error)] : null,
       h("dt", {}, t("findings")), h("dd", {}, SEV.map((x) => (s.summary.findings_by_severity ? h("span", {}, sev(x), " " + s.summary.findings_by_severity[x] + "  ") : null)))),
       can("scan.run") && ["queued", "running"].includes(s.status) ? h("button", { class: "danger", onclick: async () => { await POST(`/scans/${id}/stop`); } }, t("stop")) : null),
@@ -239,11 +267,11 @@ pages.topology = async () => {
   const byCol = {}; g.nodes.forEach((n) => (byCol[cols[n.type]] = byCol[cols[n.type]] || []).push(n));
   const pos = {}; let H = 120;
   Object.entries(byCol).forEach(([c, ns]) => { ns.sort((a, b) => a.type.localeCompare(b.type) || a.label.localeCompare(b.label)); ns.forEach((n, i) => (pos[n.id] = { x: 30 + c * colW, y: 30 + i * rowH })); H = Math.max(H, 60 + ns.length * rowH); });
-  const colr = { domain: "#7a5af8", asset: "#2455e6", service: "#0e9384", certificate: "#d99100", finding: "#b42318" };
+  const colr = { domain: "#a98bff", asset: "#e8b84a", service: "#36d6c4", certificate: "#f7dc8d", finding: "#ff4560" };
   const svg = svgn("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", height: H, direction: "ltr" });
   g.edges.forEach((e) => { const a = pos[e.from], b = pos[e.to]; if (a && b) svg.append(svgn("line", { x1: a.x + 150, y1: a.y, x2: b.x, y2: b.y, class: "e" })); });
-  g.nodes.forEach((n) => { const p = pos[n.id]; svg.append(svgn("circle", { cx: p.x + 6, cy: p.y, r: 6, fill: colr[n.type] }), svgn("text", { x: p.x + 18, y: p.y + 4, "text-anchor": "start", style: "direction:ltr" }, (n.label || "").slice(0, 26) + (n.detail ? " " + n.detail.slice(0, 14) : ""))); });
-  return [head(t("topology"), t("legendtxt")), h("div", { class: "card legend" }, Object.entries(colr).map(([k, c]) => { const s = h("span", {}, "● " + t(k === "asset" ? "asset_" : k === "service" ? "service_" : k)); s.style.color = c; return s; })), h("div", { class: "card svgbox" }, g.nodes.length ? svg : t("none"))];
+  g.nodes.forEach((n) => { const p = pos[n.id]; svg.append(svgn("circle", { cx: p.x + 6, cy: p.y, r: 6, fill: colr[n.type], class: "nd", color: colr[n.type] }), svgn("text", { x: p.x + 18, y: p.y + 4, "text-anchor": "start" }, (n.label || "").slice(0, 26) + (n.detail ? " " + n.detail.slice(0, 14) : ""))); });
+  return [head(t("topology"), t("legendtxt")), h("div", { class: "card legend" }, Object.entries(colr).map(([k, c]) => { const s = h("span", {}, "◆ " + t(k === "asset" ? "asset_" : k === "service" ? "service_" : k)); s.style.color = c; return s; })), h("div", { class: "card svgbox" }, g.nodes.length ? svg : t("none"))];
 };
 
 pages.changes = async () => {

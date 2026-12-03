@@ -1,5 +1,6 @@
 export const STR = {
   ar: {
+    hero1: "اعرف سطح الهجوم", hero2: "قبل أي حد غيرك.", herosub: "اكتشاف الأصول، بصمة الخدمات، تقييم المخاطر وتتبع التغيّرات، كله داخل نطاق مصرّح به ومسجّل في سجل تدقيق مؤمّن.", t1: "نطاق مصرّح", t2: "سجل تدقيق", t3: "تقارير PDF", live: "النظام يعمل",
     app: "NEXUS Recon", tagline: "منصة استطلاع أمني مصرّح بها فقط", legal: "استخدم المنصة على الأنظمة التي تملكها أو لديك تصريح مكتوب باختبارها فقط.",
     login: "تسجيل الدخول", username: "اسم المستخدم", password: "كلمة المرور", totp: "رمز التحقق (MFA)", logout: "خروج",
     dashboard: "لوحة التحكم", projects: "المشاريع", scopes: "النطاقات المصرّح بها", assets: "الأصول", scans: "عمليات الفحص", newscan: "فحص جديد",
@@ -24,6 +25,7 @@ export const STR = {
     legendtxt: "أصل · خدمة · شهادة · نتيجة حرجة/عالية", domain: "نطاق", asset_: "أصل", service_: "خدمة", certificate: "شهادة", finding: "نتيجة", tenant: "المستأجر",
   },
   en: {
+    hero1: "Know your attack surface", hero2: "before anyone else does.", herosub: "Asset discovery, service fingerprinting, risk scoring and change tracking, all inside an authorized scope with a tamper-evident audit log.", t1: "Authorized scope", t2: "Audit trail", t3: "PDF reports", live: "System online",
     app: "NEXUS Recon", tagline: "Authorized-targets-only security reconnaissance", legal: "Use this platform only on systems you own or have written authorization to test.",
     login: "Sign in", username: "Username", password: "Password", totp: "MFA code", logout: "Sign out",
     dashboard: "Dashboard", projects: "Projects", scopes: "Authorized scopes", assets: "Assets", scans: "Scans", newscan: "New scan",
