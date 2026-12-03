@@ -8,6 +8,7 @@ import struct
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from ..analysis import (PACKER_SECTIONS, Suppressions, ALGO_BY_LEN, known_container, parse_checksum_file, parse_expected, to_int)
 from ..plugin import FILE, Module, ModuleOutput, finding
 
 HASH_LEN = {32: ["MD5", "NTLM", "MD4"], 40: ["SHA-1"], 56: ["SHA-224"], 64: ["SHA-256", "SHA3-256", "BLAKE2s"], 96: ["SHA-384"],
@@ -127,22 +128,63 @@ class MalwareStatic(Module):
             ips = sorted({m.group().decode() for m in IP_RE.finditer(data)})[:25]
             rep["urls"], rep["ips"] = urls, ips
             rep["hash_note"] = "Hashes can be looked up in a reputation service by the operator; NEXUS does not upload files or hashes."
+            sup = Suppressions()
+            packers = sorted({PACKER_SECTIONS[x["name"].lower()] for x in pe.get("sections", []) if x["name"].lower() in PACKER_SECTIONS})
+            rep["packers"] = packers
+            cont = known_container(data)
+            if packers:
+                out.findings.append(finding("MAL-PACKER", f"Known packer section names: {', '.join(packers)}", "medium", a,
+                                            "PE section names match a known packer/protector. Packing hides the real code from static analysis; legitimate software is sometimes packed too.",
+                                            "Unpack (for UPX: upx -d) in a sandbox before further analysis.", "malware", conf="high", verification="observed",
+                                            evidence=[("pe-sections", ", ".join(x["name"] for x in pe["sections"])), ("sha256", rep["sha256"])], source="static"))
             if len(data) > 4096 and rep["entropy"] > 7.2 and rep["type"] in ("PE (Windows executable)", "ELF (Linux executable)", "unknown/data"):
-                out.findings.append(finding("MAL-ENTROPY", f"High entropy ({rep['entropy']}/8): packed or encrypted content", "medium", a,
-                                            "Executables with near-random content are often packed or encrypted to evade analysis. Legitimate compressed data does this too.",
-                                            "Analyse in an isolated sandbox or unpack with the right tool before trusting it.", "malware", conf="low", verification="inferred",
-                                            evidence=[("entropy", f"{rep['entropy']} bits/byte over {len(data)} bytes"), ("sha256", rep["sha256"])], source="static"))
+                if cont:
+                    sup.items.append({"kind": "false_positive", "rule_id": "MAL-ENTROPY", "title": f"High entropy ({rep['entropy']}/8)", "asset": a, "port": None,
+                                      "severity": "medium", "reason": f"{cont} data is compressed by design, so near-random bytes are expected"})
+                elif not packers:
+                    out.findings.append(finding("MAL-ENTROPY", f"High entropy ({rep['entropy']}/8): packed or encrypted content", "medium", a,
+                                                "Executables with near-random content are often packed or encrypted to evade analysis. Legitimate compressed data does this too.",
+                                                "Analyse in an isolated sandbox or unpack with the right tool before trusting it.", "malware", conf="low", verification="inferred",
+                                                evidence=[("entropy", f"{rep['entropy']} bits/byte over {len(data)} bytes"), ("sha256", rep["sha256"])], source="static"))
+                else:
+                    sup.items.append({"kind": "duplicate", "rule_id": "MAL-ENTROPY", "title": f"High entropy ({rep['entropy']}/8)", "asset": a, "port": None,
+                                      "severity": "medium", "reason": "already explained by the packer finding"})
             for sec in pe.get("sections", []):
                 if sec["entropy"] and sec["entropy"] > 7.4 and sec["raw_size"] > 2048:
                     out.findings.append(finding("MAL-PE-SECTION", f"PE section {sec['name']} is highly packed ({sec['entropy']})", "medium", a,
                                                 "A high-entropy PE section suggests a packer.", "Unpack in a sandbox for deeper analysis.", "malware", conf="low",
                                                 verification="inferred", evidence=[("pe-section", str(sec))], source="static"))
+            cats = {}
             for rid, rx, title, sev in STR_RULES:
                 hits = sorted({m.group()[:80] for m in re.finditer(rx, blob, re.I)})
                 if hits:
-                    out.findings.append(finding(rid, title, sev, a, "Strings in the file match this indicator. Presence of a string does not prove behaviour.",
-                                                "Review the file in an isolated environment; do not run it on a production system.", "malware", conf="low",
-                                                verification="inferred", evidence=[("strings", "; ".join(hits[:8])), ("sha256", rep["sha256"])], source="static"))
+                    cats[rid] = (title, sev, hits)
+            for rid, (title, sev, hits) in cats.items():
+                if rid == "MAL-STR-SHELL" and len(cats) == 1:
+                    sup.items.append({"kind": "false_positive", "rule_id": rid, "title": title, "asset": a, "port": None, "severity": "low",
+                                      "reason": "a shell/interpreter name alone is normal in scripts, installers and many ordinary binaries; no other indicator co-occurs"})
+                    continue
+                out.findings.append(finding(rid, title, sev, a, "Strings in the file match this indicator. Presence of a string does not prove behaviour.",
+                                            "Review the file in an isolated environment; do not run it on a production system.", "malware", conf="low",
+                                            verification="inferred", evidence=[("strings", "; ".join(hits[:8])), ("sha256", rep["sha256"])], source="static"))
+            strong = [r for r in cats if r != "MAL-STR-SHELL"]
+            if len(strong) >= 2:
+                out.findings.append(finding("MAL-CORRELATED", f"{len(strong)} independent malware indicator categories in one file", "high" if len(strong) >= 3 else "medium", a,
+                                            "Several different capability indicators co-occur (" + ", ".join(cats[r][0] for r in strong) + "). One string is weak evidence; a combination is much less likely to be accidental.",
+                                            "Treat as suspicious: analyse in an isolated sandbox, do not run it.", "malware", conf="medium", verification="inferred",
+                                            evidence=[(r, "; ".join(cats[r][2][:3])) for r in strong] + [("sha256", rep["sha256"])], source="static"))
+            if pe:
+                imp = {n for n in (b"VirtualAlloc", b"VirtualAllocEx", b"WriteProcessMemory", b"CreateRemoteThread", b"OpenProcess", b"LoadLibraryA", b"GetProcAddress") if n in data}
+                if {b"WriteProcessMemory", b"CreateRemoteThread"} <= imp and (b"VirtualAllocEx" in imp or b"VirtualAlloc" in imp):
+                    out.findings.append(finding("MAL-PE-INJECT", "PE imports the classic process-injection API set", "high", a,
+                                                "The import names for allocate memory, write into another process and start a remote thread are all present in a valid PE.",
+                                                "Analyse in a sandbox. Debuggers, AV and some installers also use these APIs.", "malware", conf="medium", verification="inferred",
+                                                evidence=[("pe-imports", ", ".join(sorted(x.decode() for x in imp)))], source="static"))
+                    for r in ("MAL-STR-INJECT",):
+                        for f in [f for f in out.findings if f.rule_id == r and f.asset == a]:
+                            out.findings.remove(f)
+                            sup.drop(f, "duplicate", "covered by MAL-PE-INJECT, which confirms the names in a PE import context")
+            out.suppressed += sup.items
             if len(urls) > 10:
                 out.findings.append(finding("MAL-URLS", f"{len(urls)} embedded URLs", "info", a, "Many hard-coded URLs.", "Review the destinations.", "malware", conf="medium",
                                             evidence=[("urls", "\n".join(urls[:10]))], source="static"))
@@ -161,6 +203,7 @@ class HashAnalysis(Module):
         out = ModuleOutput()
         res = {"files": [], "identified": []}
         expected = ctx.options.get("expected", {}) or {}           # {filename: "hex"}
+        checks = parse_checksum_file(str(ctx.options.get("checksums", "") or ""))   # sha256sum-style text
         for t in ctx.targets:
             ok, why, p = ctx.policy.check_file(t)
             if not ok:
@@ -172,20 +215,31 @@ class HashAnalysis(Module):
                         x.update(chunk)
             d = {k: v.hexdigest() for k, v in h.items()}
             res["files"].append({"file": p.name, **d})
-            want = (expected.get(p.name) or "").lower()
-            if want:
-                match = next((k for k, v in d.items() if v == want), None)
-                if match:
-                    out.findings.append(finding("HASH-OK", f"{p.name}: digest matches ({match})", "info", p.name, "Integrity verified against the expected digest.",
-                                                "None.", "hash", evidence=[("digest", f"{match}={want}")], source="hashlib"))
+            raw_want = expected.get(p.name) or checks.get(p.name) or ""
+            if raw_want:
+                palgo, want = parse_expected(str(raw_want))
+                cands = ALGO_BY_LEN.get(len(want), ())
+                if not want:
+                    out.warnings.append(f"{p.name}: expected value is not valid hexadecimal, so no comparison was made")
+                elif not cands:
+                    out.warnings.append(f"{p.name}: expected value has {len(want)} hex characters, which matches no supported digest (md5/sha1/sha224/sha256/sha384/sha512); no comparison was made")
                 else:
-                    out.findings.append(finding("HASH-MISMATCH", f"{p.name}: digest does NOT match the expected value", "high", p.name,
-                                                "The file differs from the reference: corrupted, modified or the wrong file.", "Re-download from the trusted source and compare again.",
-                                                "hash", evidence=[("expected", want), ("sha256", d["sha256"])], source="hashlib"))
-                if len(want) in (32, 40):
-                    out.findings.append(finding("HASH-WEAKREF", f"{p.name}: reference digest uses a weak algorithm", "low", p.name,
-                                                "MD5/SHA-1 do not resist deliberate collisions.", "Publish and verify SHA-256 or stronger.", "hash",
-                                                evidence=[("expected", want)], source="hashlib"))
+                    algo = cands[0]
+                    if palgo and palgo != algo:
+                        out.warnings.append(f"{p.name}: prefix says {palgo} but the value length is {algo}; compared as {algo}")
+                    if algo not in d:
+                        d[algo] = hashlib.file_digest(open(p, "rb"), algo).hexdigest() if hasattr(hashlib, "file_digest") else hashlib.new(algo, p.read_bytes()).hexdigest()
+                    if d[algo] == want:
+                        out.findings.append(finding("HASH-OK", f"{p.name}: digest matches ({algo})", "info", p.name, "Integrity verified against the expected digest.",
+                                                    "None.", "hash", evidence=[("digest", f"{algo}={want}")], source="hashlib"))
+                        if algo in ("md5", "sha1"):
+                            out.findings.append(finding("HASH-WEAKREF", f"{p.name}: matched only through {algo}, which does not resist deliberate collisions", "low", p.name,
+                                                        "A match on MD5/SHA-1 proves little against an attacker who can craft collisions.", "Publish and verify SHA-256 or stronger.", "hash",
+                                                        evidence=[("expected", want)], source="hashlib"))
+                    else:
+                        out.findings.append(finding("HASH-MISMATCH", f"{p.name}: {algo} does NOT match the expected value", "high", p.name,
+                                                    "The file differs from the reference: corrupted, modified or the wrong file.", "Re-download from the trusted source and compare again.",
+                                                    "hash", evidence=[("expected", want), (algo, d[algo])], source="hashlib"))
         for s in ctx.options.get("hashes", []) or []:
             info = identify_hash(str(s))
             res["identified"].append({"value": str(s)[:12] + "...", **info})
@@ -201,26 +255,36 @@ class HashAnalysis(Module):
 
 
 # ---------------------------------------------------------------- password policy
-def audit_policy_dict(p: dict, asset: str):
+def audit_policy_dict(p: dict, asset: str, problems: list[str] | None = None):
     fs = []
-    def add(rule, title, sev, desc, fix, k):
-        fs.append(finding(rule, title, sev, asset, desc, fix, "password-policy", evidence=[("policy", f"{k} = {p.get(k, '(not set)')}")], source="NIST SP 800-63B", conf="high"))
-    ml = p.get("min_length")
-    if ml is None or int(ml) < 8:
+    problems = problems if problems is not None else []
+    def add(rule, title, sev, desc, fix, k, conf="high"):
+        fs.append(finding(rule, title, sev, asset, desc, fix, "password-policy", evidence=[("policy", f"{k} = {p.get(k, '(not set)')}")], source="NIST SP 800-63B", conf=conf))
+    ml = to_int(p.get("min_length"), "min_length", problems)
+    if "min_length" not in p or p.get("min_length") in (None, ""):
+        add("PWP-LEN", "Minimum password length not set", "medium", "No minimum is stated, so none can be assumed to be enforced.", "Require at least 12 characters (NIST minimum is 8).", "min_length", conf="medium")
+    elif ml is not None and ml < 8:
         add("PWP-LEN", "Minimum password length below 8", "high", "Short passwords fall quickly to guessing.", "Require at least 12 characters (NIST minimum is 8).", "min_length")
-    elif int(ml) < 12:
+    elif ml is not None and ml < 12:
         add("PWP-LEN12", "Minimum password length below 12", "low", "8-11 characters is acceptable but weak for privileged accounts.", "Raise to 12 or more.", "min_length")
+    mx = to_int(p.get("max_length"), "max_length", problems)
+    if mx is not None and 0 < mx < 64:
+        add("PWP-MAXLEN", f"Maximum password length is only {mx}", "low", "NIST 800-63B requires accepting at least 64 characters so passphrases and password managers work.", "Allow at least 64 characters.", "max_length")
     if not p.get("blocklist"):
         add("PWP-BLOCK", "No check against breached/common passwords", "medium", "NIST 800-63B requires screening against known-compromised passwords.", "Enable a blocklist.", "blocklist")
     if p.get("mfa") is not True:
         add("PWP-MFA", "Multi-factor authentication not enforced", "medium", "A password alone is a single point of failure.", "Require MFA, at least for admin accounts.", "mfa")
-    lt = p.get("lockout_threshold")
-    if lt is None or int(lt) == 0 or int(lt) > 10:
-        add("PWP-LOCK", "No effective lockout / throttling", "medium", "Unlimited guesses enable online brute force.", "Lock or throttle after 5-10 failures.", "lockout_threshold")
-    ma = p.get("max_age_days")
-    if ma and int(ma) < 90:
+    lt = to_int(p.get("lockout_threshold"), "lockout_threshold", problems)
+    throttled = p.get("throttle") is True or str(p.get("throttle", "")).lower() in ("true", "yes", "rate-limit", "progressive")
+    if lt is not None or "lockout_threshold" not in p:
+        if (lt is None or lt == 0) and throttled:
+            pass                                    # throttling is an accepted alternative to lockout
+        elif lt is None or lt == 0 or lt > 10:
+            add("PWP-LOCK", "No effective lockout / throttling", "medium", "Unlimited guesses enable online brute force.", "Lock or throttle after 5-10 failures.", "lockout_threshold")
+    ma = to_int(p.get("max_age_days"), "max_age_days", problems)
+    if ma and ma < 90:
         add("PWP-ROTATE", "Forced frequent rotation", "info", "NIST advises against periodic forced changes; they lead to weaker, predictable passwords.", "Rotate on evidence of compromise only.", "max_age_days")
-    if p.get("composition_rules") and int(ml or 0) < 12:
+    if p.get("composition_rules") and (ml or 0) < 12:
         add("PWP-COMPOSE", "Reliance on composition rules instead of length", "info", "Complexity rules push predictable substitutions.", "Prefer length plus blocklist.", "composition_rules")
     if p.get("storage") and str(p["storage"]).lower() in ("md5", "sha1", "plaintext", "sha256", "des", "md5-crypt"):
         add("PWP-STORE", f"Weak password storage: {p['storage']}", "critical" if str(p["storage"]).lower() == "plaintext" else "high",
@@ -247,7 +311,9 @@ class PasswordPolicy(Module):
         out = ModuleOutput()
         audited = []
         if ctx.options.get("policy"):
-            out.findings += audit_policy_dict(dict(ctx.options["policy"]), "inline-policy")
+            probs: list[str] = []
+            out.findings += audit_policy_dict(dict(ctx.options["policy"]), "inline-policy", probs)
+            out.warnings += ["inline-policy: " + x for x in probs]
             audited.append("inline-policy")
         import json
         for t in ctx.targets:
@@ -257,7 +323,17 @@ class PasswordPolicy(Module):
             text = p.read_text(errors="replace")
             n = p.name
             if n.endswith(".json"):
-                out.findings += audit_policy_dict(json.loads(text), n)
+                try:
+                    pol = json.loads(text)
+                except ValueError as e:
+                    out.errors.append(f"{n}: not valid JSON ({e}); nothing audited from this file")
+                    continue
+                if not isinstance(pol, dict):
+                    out.errors.append(f"{n}: policy JSON must be an object")
+                    continue
+                probs = []
+                out.findings += audit_policy_dict(pol, n, probs)
+                out.warnings += [f"{n}: {x}" for x in probs]
             elif n == "login.defs":
                 d = parse_login_defs(text)
                 ev = lambda *ks: [("login.defs", "; ".join(f"{k}={d.get(k, '(unset)')}" for k in ks))]
@@ -270,13 +346,14 @@ class PasswordPolicy(Module):
                     out.findings.append(finding("PWP-LD-LEN", "PASS_MIN_LEN below 8", "medium", n, "Short passwords allowed.", "Enforce length via pam_pwquality.", "password-policy", evidence=ev("PASS_MIN_LEN")))
             elif n == "pwquality.conf":
                 d = {k.strip(): v.strip() for k, _, v in (l.split("#", 1)[0].partition("=") for l in text.splitlines()) if k.strip()}
-                if int(d.get("minlen", "9")) < 12:
+                ml = to_int(d.get("minlen", "9"), "minlen", out.warnings)
+                if ml is not None and ml < 12:
                     out.findings.append(finding("PWP-PWQ-LEN", f"pwquality minlen is {d.get('minlen', '9 (default)')}", "low", n, "Below the recommended 12 characters.", "Set minlen = 12 or more.", "password-policy", evidence=[("pwquality.conf", f"minlen={d.get('minlen', 'default')}")]))
                 if d.get("dictcheck", "1") == "0":
                     out.findings.append(finding("PWP-PWQ-DICT", "pwquality dictionary check disabled", "medium", n, "Common passwords are accepted.", "Remove dictcheck = 0.", "password-policy", evidence=[("pwquality.conf", "dictcheck=0")]))
             elif "pam" in str(p) or n.startswith("common-password") or n == "system-auth":
                 for i, l in enumerate(text.splitlines(), 1):
-                    if "pam_unix" in l and "nullok" in l and not l.strip().startswith("#"):
+                    if "pam_unix" in l and re.search(r"\bnullok(?:_secure)?\b", l) and not l.strip().startswith("#"):
                         out.findings.append(finding("PWP-PAM-NULLOK", "pam_unix allows empty passwords (nullok)", "high", n, "Accounts with empty passwords can log in.", "Remove nullok.", "password-policy", evidence=[("pam", f"line {i}: {l.strip()[:140]}")]))
                     if "pam_unix" in l and re.search(r"\b(md5|sha256)\b", l) and not l.strip().startswith("#"):
                         out.findings.append(finding("PWP-PAM-HASH", "pam_unix uses a weak hash option", "medium", n, "MD5/SHA-256 crypt is weaker than sha512/yescrypt.", "Use sha512 or yescrypt.", "password-policy", evidence=[("pam", f"line {i}: {l.strip()[:140]}")]))

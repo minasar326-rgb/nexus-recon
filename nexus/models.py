@@ -142,6 +142,7 @@ class DomainResult:
     records: list[DnsRecord] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     addresses: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -216,6 +216,8 @@ def test_dns_intel_fake_resolver():
             return [("v=spf1 +all", 300)]                            # deliberately weak SPF
         if rtype == "CNAME":
             return [("gone.target.test.", 300)]                      # dangling
+        if name == "gone.target.test" and rtype in ("A", "AAAA"):
+            raise LookupError("NXDOMAIN")                            # dangling needs NXDOMAIN now; NoAnswer or Timeout only produce a note
         raise LookupError("NoAnswer")
 
     r = run(d.dns_intel("corp.test", fake, None, active=False))

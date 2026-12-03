@@ -13,7 +13,7 @@ from ...engines.net import RateLimiter, tcp_probe
 from ...models import Evidence
 from ...ports import parse_ports
 from ...scope import ScopeError, parse_rule, resolved_allowed
-from ..analysis import Suppressions, csp_weaknesses, hsts_notes, refine_http_findings
+from ..analysis import Suppressions, deep_http, refine_tls, refine_version_findings
 from ..plugin import NETWORK, Module, ModuleOutput, finding
 from ._net import is_ip, net_units
 
@@ -51,6 +51,7 @@ class DnsAnalysis(Module):
             for f in d.findings:
                 risk.score_finding(f)
             out.findings += correlate.dedupe_findings(d.findings)
+            out.notes += d.notes
             entry = {"domain": d.domain, "records": [{"name": r.name, "rtype": r.rtype, "value": r.value, "ttl": r.ttl} for r in d.records],
                      "addresses": d.addresses}
             if dig_ok:
@@ -95,14 +96,16 @@ class SubdomainEnum(Module):
         limiter = RateLimiter(float(ctx.options.get("rate", 50)))
         sem = asyncio.Semaphore(20)
         found: list[dict] = []
+        sup = Suppressions()
         for dom in domains:
             # wildcard DNS detection: a random label that resolves means every guess would "exist"
-            probe = f"{secrets.token_hex(8)}.{dom}"
             wild = []
-            try:
-                wild = [v for v, _ in await resolver(probe, "A")]
-            except LookupError:
-                pass
+            for _ in range(3):                      # several probes: round-robin wildcards answer with different IPs each time
+                try:
+                    wild += [v for v, _t in await resolver(f"{secrets.token_hex(8)}.{dom}", "A")]
+                except LookupError:
+                    pass
+            wild = sorted(set(wild))
             if wild:
                 out.warnings.append(f"{dom}: wildcard DNS detected ({', '.join(wild[:3])}); results filtered to names that differ from the wildcard")
 
@@ -122,6 +125,8 @@ class SubdomainEnum(Module):
                     if not rec["a"] and not rec["cname"]:
                         return None
                     if wild and rec["a"] and set(rec["a"]) <= set(wild) and not rec["cname"]:
+                        sup.items.append({"kind": "false_positive", "rule_id": "SUB-FOUND", "title": f"Subdomain exists: {fq}", "asset": fq, "port": None,
+                                          "severity": "info", "reason": "resolves only to the wildcard answer, so it exists for any label and proves nothing"})
                         return None
                     return rec
             found += [r for r in await asyncio.gather(*(one(w) for w in words)) if r]
@@ -132,18 +137,35 @@ class SubdomainEnum(Module):
                         rec.setdefault("notes", []).append(f"{ip}: not probed further ({why})")
                 if rec["cname"] and not rec["a"]:
                     tgt = rec["cname"][0].rstrip(".")
-                    try:
-                        await resolver(tgt, "A")
-                    except LookupError:
+                    reason = None
+                    for rt in ("A", "AAAA"):
+                        try:
+                            await resolver(tgt, rt)
+                            reason = ""
+                            break
+                        except LookupError as e:
+                            reason = str(e) if reason is None or str(e) == "NXDOMAIN" else reason
+                    if reason == "":
+                        continue
+                    if reason == "NXDOMAIN":
                         out.findings.append(finding("SUB-DANGLING", f"Dangling CNAME: {rec['name']} -> {tgt}", "medium", rec["name"],
-                                                    "The CNAME target does not resolve. If it points to a third-party service, the name may be claimable by someone else.",
+                                                    "The CNAME target does not exist (NXDOMAIN for A and AAAA). If it points to a third-party service, the name may be claimable by someone else.",
                                                     "Remove the record or recreate the target resource.", "dns", conf="medium", verification="inferred",
-                                                    evidence=[("dns", f"{rec['name']} CNAME {tgt}; {tgt} does not resolve")], source="dns"))
+                                                    evidence=[("dns", f"{rec['name']} CNAME {tgt}; {tgt} -> NXDOMAIN")], source="dns"))
+                    else:
+                        sup.note("false_positive", "SUB-DANGLING", f"Possible dangling CNAME: {rec['name']}", rec["name"],
+                                 f"the target {tgt} gave '{reason}' rather than NXDOMAIN (no data or a timeout), which does not show it is unclaimed", "medium")
         out.data = {"wordlist_size": len(words), "found": found}
+        by_dom: dict[str, list[dict]] = {}
         for r in found:
-            out.findings.append(finding("SUB-FOUND", f"Subdomain exists: {r['name']}", "info", r["name"],
-                                        f"Resolves to {', '.join(r['a'] or r['cname'])}.", "Confirm the host is expected and maintained.", "dns",
-                                        evidence=[("dns", f"{r['name']} -> {', '.join(r['a'] + r['cname'])}")], source="dns"))
+            d = next((x for x in domains if r["name"].endswith("." + x)), "")
+            by_dom.setdefault(d, []).append(r)
+        for d, rs in by_dom.items():
+            out.findings.append(finding("SUB-FOUND", f"{len(rs)} subdomain(s) found under {d}", "info", d,
+                                        "Names that resolve: " + ", ".join(r["name"] for r in rs[:30]) + (" ..." if len(rs) > 30 else ""),
+                                        "Confirm each host is expected and maintained.", "dns",
+                                        evidence=[("dns", "\n".join(f"{r['name']} -> {', '.join(r['a'] + r['cname'])}" for r in rs[:30]))], source="dns"))
+        out.suppressed = sup.items
         return out
 
 
@@ -164,6 +186,7 @@ class WebAssessment(Module):
         ports = parse_ports(str(ctx.options.get("ports", "80,443,8080,8443")))
         active = bool(ctx.options.get("active"))
         data = []
+        sup = Suppressions()
         for addr, name in units:
             op = await _open_ports(addr, ports)
             https_open = any(p in (443, 8443) for p in op)
@@ -174,7 +197,10 @@ class WebAssessment(Module):
                 if rec.get("error") and tls is False:
                     continue
                 data.append({"address": addr, "port": p, **{k: rec[k] for k in ("url", "status", "title", "server", "headers", "error") if k in rec}})
-                out.findings += correlate.dedupe_findings(risk.http_findings(name or addr, rec, https_open))
+                allf = risk.http_findings(name or addr, rec, https_open)
+                keep_other = [f for f in allf if not f.rule_id.startswith("http.")]
+                out.findings += correlate.dedupe_findings(keep_other + deep_http([f for f in allf if f.rule_id.startswith("http.")], rec, name or addr, p, sup))
+        out.suppressed = sup.items
         out.data = {"endpoints": data, "active_checks": active}
         if not data:
             out.notes.append("no open web ports found on the requested ports")
@@ -191,6 +217,7 @@ class TlsAnalysis(Module):
         units, out.notes = await net_units(ctx)
         ports = parse_ports(str(ctx.options.get("ports", "443,8443")))
         data = []
+        sup = Suppressions()
         ossl = ctx.registry.verify("openssl").available
         for addr, name in units:
             sni = name if name and not is_ip(name) else None
@@ -198,7 +225,7 @@ class TlsAnalysis(Module):
                 cert = await tlseng.analyze_tls(addr, p, sni, timeout=float(ctx.options.get("timeout", 5)))
                 if not cert:
                     continue
-                out.findings += correlate.dedupe_findings(risk.tls_findings(name or addr, cert, bool(sni)))
+                out.findings += correlate.dedupe_findings(refine_tls(risk.tls_findings(name or addr, cert, bool(sni)), cert, name or addr, sup))
                 entry = {"address": addr, "port": p, "subject": cert.subject, "issuer": cert.issuer, "not_after": cert.not_after,
                          "protocols": cert.protocols, "negotiated": [cert.negotiated_protocol, cert.negotiated_cipher],
                          "chain_valid": cert.chain_valid}
@@ -215,6 +242,7 @@ class TlsAnalysis(Module):
         if ossl:
             out.tools_used.append("openssl")
         out.data = {"endpoints": data}
+        out.suppressed = sup.items
         if not data:
             out.notes.append("no TLS service answered on the requested ports")
         return out
@@ -241,27 +269,7 @@ class HttpHeaders(Module):
                 if rec.get("error") or "status" not in rec:
                     continue
                 raw = [f for f in risk.http_findings(name or addr, rec, True) if f.rule_id.startswith("http.")]
-                fs = []
-                for f in raw:
-                    if f.rule_id == "http.csp.unsafe":       # replaced by a real CSP parse below (substring matching over-reports)
-                        continue
-                    fs.append(f)
-                csp = rec.get("headers", {}).get("content-security-policy", "")
-                url = rec["url"]
-                if csp:
-                    for suffix, sev, why in csp_weaknesses(csp):
-                        fs.append(finding(f"http.csp.{suffix}", "CSP weakness: " + why.split(":")[0], sev, name or addr,
-                                          f"The Content-Security-Policy was parsed directive by directive: {why}.", "Tighten the policy; use nonces or hashes instead of unsafe-inline.",
-                                          "http", port=p, conf="high", evidence=[("http-headers", "Content-Security-Policy: " + csp[:300])], source="http",
-                                          retest=f"curl -skI {url}"))
-                    if any(f.rule_id == "http.csp.unsafe" for f in raw) and not any(w[0] in ("unsafe_inline", "unsafe_eval") for w in csp_weaknesses(csp)):
-                        src = next(f for f in raw if f.rule_id == "http.csp.unsafe")
-                        sup.drop(src, "false_positive", "'unsafe-inline' is present but a nonce/hash/'strict-dynamic' is also set; modern browsers ignore unsafe-inline then")
-                for note in hsts_notes(rec.get("hsts", {})):
-                    fs.append(finding("http.hsts.subdomains", "HSTS does not cover subdomains", "info", name or addr, note + ".",
-                                      "Add includeSubDomains once every subdomain serves HTTPS.", "http", port=p, evidence=[("http-headers", rec.get("hsts", {}).get("raw", ""))],
-                                      source="http", retest=f"curl -skI {url}"))
-                fs = refine_http_findings(fs, rec, sup)
+                fs = deep_http(raw, rec, name or addr, p, sup)
                 out.findings += fs
                 penalty = sum({"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}[f.severity] for f in fs)
                 g = next(l for l, t in GRADES if penalty <= t)
@@ -288,8 +296,17 @@ class VulnAssessment(Module):
         if ctx.options.get("ports"):
             pol.ports = str(ctx.options["ports"])
         res = await run_scan(ctx.targets, ctx.scope, pol, lambda e: ctx.emit(e))
+        sup = Suppressions()
         for h in res.hosts:
-            out.findings += h.findings
+            svcs = {x.port: x for x in h.services}
+            for f in h.findings:
+                x = svcs.get(f.port) if f.port else None
+                if x is not None and f.category == "version":
+                    for g in refine_version_findings([f], getattr(x, "product", ""), getattr(x, "version", ""), getattr(x, "info", {}).get("extra", ""), getattr(x, "banner", ""), sup):
+                        out.findings.append(g)
+                else:
+                    out.findings.append(f)
+        out.suppressed = sup.items
         for d in res.domains:
             out.findings += d.findings
         out.notes += res.notes

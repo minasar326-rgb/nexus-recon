@@ -124,3 +124,71 @@ Filtered out:
 ## Not deepened in this pass (honest list)
 
 port_scan, network_discovery, dns_analysis, subdomain_enum, web_assessment, tls_analysis, vuln_assessment (only inherits the version/http fixes if routed through the changed modules), hash_analysis, malware_static, password_policy, docker_audit. These still work as v2 delivered them. docker and lynis are not installed in the build environment; their modules show unavailable.
+
+
+---
+# Pass 2: remaining modules
+
+Each row below is backed by a test in `tests/test_accuracy2.py`. The same tests were run against the pass-1 code (10ee96a): 14 of 15 failed there, all 15 passed after. Labels: **SYNTHETIC** = generated file/zone with a known right answer; **REAL** = real local server or real nmap process.
+
+## http_headers: live local servers (REAL, `scripts/http_demo.py`)
+| Server | v1 findings | v2 findings | What changed |
+|---|---|---|---|
+| A: 301 redirect | 6 | 2 | header findings dropped for a redirect response (reason listed) |
+| B: JSON API | 5 | 2 | HTML-only header findings dropped for `application/json` |
+| C: CSP with nonce + unsafe-inline | unsafe flagged | filtered | `unsafe-inline` is ignored by browsers when a nonce is set |
+| D: bare HTML | same | same | real gaps still reported |
+
+## malware_static (SYNTHETIC files)
+| Case | v1 | v2 |
+|---|---|---|
+| PNG-headed random bytes | MAL-ENTROPY (medium) | filtered: "PNG data is compressed by design" |
+| Plain script mentioning /bin/sh | MAL-STR-SHELL | filtered: lone shell string, nothing else co-occurs |
+| Download + obfuscation + persistence strings | 3 separate low findings | same + MAL-CORRELATED (medium/high, confidence medium) |
+| PE with UPX0/UPX1 sections | generic entropy | MAL-PACKER "UPX", confidence high |
+| PE with VirtualAllocEx/WriteProcessMemory/CreateRemoteThread | string finding only | MAL-PE-INJECT; the string finding is moved to filtered as duplicate |
+
+## hash_analysis
+| Case | v1 | v2 |
+|---|---|---|
+| `sha256:ABC...` expected value | false HASH-MISMATCH | HASH-OK |
+| 8-hex-char expected value | false HASH-MISMATCH | warning: matches no supported digest |
+| sha384 expected | never computed, mismatch | computed, HASH-OK |
+| sha256sum-format text (`checksums` option) | unsupported | supported (also BSD style) |
+| Weak-reference | any 32/40 length | only when the match was through md5/sha1 |
+
+## password_policy
+| Case | v1 | v2 |
+|---|---|---|
+| `min_length: "twelve"` | run crashed (int()) | warning "not a number", dependent checks skipped |
+| lockout 0 with `throttle: true` | PWP-LOCK false positive | accepted as throttling |
+| max length 16 | not checked | PWP-MAXLEN (NIST: accept 64+) |
+| invalid JSON / `minlen = abc` | crash | error / warning, other files still audited |
+
+## tls_analysis (REAL local TLS server, self-signed, no SAN)
+v2 adds: no-SAN finding, weak negotiated cipher, >398-day validity on publicly trusted certs; drops the redundant "untrusted chain" finding next to "self-signed" (listed in Filtered out).
+
+## dns_analysis (fake zone injected as the resolver: SYNTHETIC)
+- Multi-chunk TXT records (`"v=spf1 a " "-all"`) are joined before parsing (v1 would have read the first chunk only).
+- SPF lookup counting no longer counts the `a` inside `include:a.example.com` twice; ptr mechanism flagged.
+- DMARC: invalid/missing p=, p=none without rua=, pct<100, sp=none, duplicate records.
+- Dangling CNAME needs NXDOMAIN for A and AAAA; a timeout is a note, not a finding.
+
+## subdomain_enum (SYNTHETIC zone)
+- Wildcard detection uses 3 probes, so round-robin wildcards are covered; wildcard-only names are listed under Filtered out.
+- Dangling CNAME: A and AAAA checked, timeout is not NXDOMAIN.
+- One aggregate SUB-FOUND per domain instead of one finding per name.
+
+## web_assessment (REAL local HTTP servers)
+Uses the same parser as http_headers: nonce CSP not flagged, JSON responses get no HTML-header findings, reasons recorded.
+
+## port_scan (REAL nmap)
+Service names that come from the port-number table lower the confidence of the derived findings, with the reason stated; the open/closed/filtered counts are in the result.
+
+## vuln_assessment (REAL local listener, built-in fingerprint)
+Version findings now go through the distro-build rule: OpenSSH 7.2p2 "Ubuntu-4ubuntu2.10" findings are confidence low with a reason (backports), as in service_enum.
+
+## Not deepened
+- network_discovery: reviewed, no accuracy defect found beyond what it already reports; unchanged.
+- docker_audit, lynis: unavailable in this environment (no docker/lynis), shown as unavailable, not tested.
+- vuln_assessment: only the version-banner rule was added; HTTP/TLS findings inside the scan pipeline are not re-filtered.

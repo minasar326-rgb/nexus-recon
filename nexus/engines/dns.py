@@ -50,8 +50,25 @@ def _f(rule, title, sev, conf, domain, desc, fix, ev, verification="observed", r
                    verification=verification, retest=retest)
 
 
+def txt_value(t: str) -> str:
+    """A TXT answer is one or more quoted <=255-byte chunks that a reader must join: '"v=spf1 a " "-all"' -> 'v=spf1 a -all'."""
+    chunks = re.findall(r'"((?:[^"\\]|\\.)*)"', t)
+    return "".join(chunks) if chunks else t.strip()
+
+
+def spf_lookups(rec: str) -> int:
+    """DNS-lookup terms per RFC 7208 4.6.4 (include, a, mx, ptr, exists, redirect); ip4/ip6/all cost nothing."""
+    n = 0
+    for tok in rec.lower().split()[1:]:
+        tok = tok.lstrip("+-~?")
+        name = re.split(r"[:=/]", tok, 1)[0]
+        if name in ("include", "a", "mx", "ptr", "exists", "redirect"):
+            n += 1
+    return n
+
+
 def analyze_spf(domain: str, txts: list[str]) -> list[Finding]:
-    spf = [t.strip('"') for t in txts if t.strip('"').lower().startswith("v=spf1")]
+    spf = [txt_value(t) for t in txts if txt_value(t).lower().startswith("v=spf1")]
     out = []
     if not spf:
         out.append(_f("dns.spf.missing", "No SPF record", "low", "high", domain,
@@ -71,7 +88,10 @@ def analyze_spf(domain: str, txts: list[str]) -> list[Finding]:
     elif s.endswith("?all"):
         out.append(_f("dns.spf.neutral", "SPF policy is neutral (?all)", "low", "high", domain,
                       "?all gives receivers no guidance on unauthorised senders.", "Use -all or ~all.", spf[0]))
-    n = len(re.findall(r"\b(include|a|mx|ptr|exists|redirect)[:=]?", s))
+    n = spf_lookups(s)
+    if re.search(r"(?:^|\s)[-+~?]?ptr\b", s):
+        out.append(_f("dns.spf.ptr", "SPF uses the deprecated ptr mechanism", "low", "high", domain,
+                      "RFC 7208 says ptr must not be used: it is slow and unreliable.", "Replace ptr with ip4/ip6/a/mx.", spf[0]))
     if n > 10:
         out.append(_f("dns.spf.lookups", "SPF may exceed the 10 DNS-lookup limit", "low", "medium", domain,
                       f"About {n} lookup-causing mechanisms found; more than 10 breaks SPF evaluation.",
@@ -80,19 +100,39 @@ def analyze_spf(domain: str, txts: list[str]) -> list[Finding]:
 
 
 def analyze_dmarc(domain: str, txts: list[str]) -> list[Finding]:
-    d = [t.strip('"') for t in txts if t.strip('"').lower().startswith("v=dmarc1")]
+    d = [txt_value(t) for t in txts if txt_value(t).lower().startswith("v=dmarc1")]
     if not d:
         return [_f("dns.dmarc.missing", "No DMARC record", "medium", "high", domain,
                    "No DMARC policy at _dmarc." + domain + ", so spoofed mail from this domain is not told to be rejected.",
                    "Publish v=DMARC1; p=quarantine (then p=reject) with rua= reporting.",
                    "no v=DMARC1 TXT at _dmarc." + domain, retest=f"dig +short TXT _dmarc.{domain}")]
-    m = re.search(r"\bp=(\w+)", d[0], re.IGNORECASE)
-    pol = m.group(1).lower() if m else ""
+    tags = {k.strip().lower(): v.strip() for k, _, v in (x.partition("=") for x in d[0].split(";")) if k.strip()}
+    pol = tags.get("p", "").lower()
+    out = []
+    if len(d) > 1:
+        out.append(_f("dns.dmarc.multiple", "Multiple DMARC records", "medium", "high", domain,
+                      "More than one DMARC record is published; receivers ignore DMARC entirely in that case.", "Keep exactly one.", " | ".join(d)))
+    if pol not in ("none", "quarantine", "reject"):
+        out.append(_f("dns.dmarc.invalid", "DMARC record has no valid p= policy", "medium", "high", domain,
+                      "Without a p= tag of none, quarantine or reject the record is invalid and receivers ignore it.", "Add p=quarantine or p=reject.", d[0]))
+        return out
     if pol == "none":
-        return [_f("dns.dmarc.monitor_only", "DMARC policy is p=none", "low", "high", domain,
-                   "DMARC is in monitoring mode only; spoofed mail is still delivered.",
-                   "Move to p=quarantine, then p=reject, once reports look clean.", d[0])]
-    return []
+        out.append(_f("dns.dmarc.monitor_only", "DMARC policy is p=none", "low", "high", domain,
+                      "DMARC is in monitoring mode only; spoofed mail is still delivered.",
+                      "Move to p=quarantine, then p=reject, once reports look clean.", d[0]))
+        if "rua" not in tags:
+            out.append(_f("dns.dmarc.no_reports", "DMARC p=none with no rua= reporting address", "low", "high", domain,
+                          "Monitoring mode is only useful if reports are collected; without rua= nobody sees the results.", "Add rua=mailto:...", d[0]))
+        return out
+    pct = tags.get("pct", "100")
+    if pct.isdigit() and int(pct) < 100:
+        out.append(_f("dns.dmarc.pct", f"DMARC enforced on only {pct}% of mail", "low", "high", domain,
+                      "pct< 100 means the rest of failing mail is not subject to the policy.", "Raise pct to 100 when testing is complete.", d[0]))
+    sp = tags.get("sp", "").lower()
+    if sp == "none":
+        out.append(_f("dns.dmarc.subdomain_none", "DMARC sp=none leaves subdomains unprotected", "low", "high", domain,
+                      f"The domain policy is p={pol} but subdomains are set to monitoring only.", "Remove sp= or set it to quarantine/reject.", d[0]))
+    return out
 
 
 def analyze_caa(domain: str, caa: list[str]) -> list[Finding]:
@@ -136,11 +176,23 @@ async def dns_intel(domain: str, resolver: Resolver, scope: Scope | None = None,
     # Dangling CNAME: CNAME whose target does not resolve
     for val, _ in by["CNAME"]:
         tgt = val.rstrip(".")
-        if not await q(tgt, "A") and not await q(tgt, "AAAA"):
-            res.findings.append(_f("dns.cname.dangling", "CNAME points to a name that does not resolve", "medium", "medium",
-                                   domain, f"{domain} is a CNAME to {tgt}, which has no A/AAAA record: possible subdomain takeover.",
-                                   "Remove the stale CNAME or re-create the target.", f"{domain} CNAME {tgt}",
+        errs = []
+        for rt in ("A", "AAAA"):
+            try:
+                if await resolver(tgt, rt):
+                    errs = None
+                    break
+            except LookupError as e:
+                errs.append(str(e))
+        if errs is None:
+            continue
+        if errs and all(e == "NXDOMAIN" for e in errs):
+            res.findings.append(_f("dns.cname.dangling", "CNAME points to a name that does not exist", "medium", "medium",
+                                   domain, f"{domain} is a CNAME to {tgt}, which returns NXDOMAIN: possible subdomain takeover.",
+                                   "Remove the stale CNAME or re-create the target.", f"{domain} CNAME {tgt}; {tgt} -> NXDOMAIN",
                                    verification="inferred"))
+        else:
+            res.notes.append(f"{domain} CNAME {tgt}: target gave {', '.join(errs) or 'no data'} (not NXDOMAIN), so it was not reported as dangling")
     # Wildcard detection
     rnd = "nexus-nx-7f3a91c2." + domain
     wild = await q(rnd, "A")

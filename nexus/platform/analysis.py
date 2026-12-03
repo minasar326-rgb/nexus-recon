@@ -169,3 +169,135 @@ def hsts_notes(hs: dict) -> list[str]:
     if hs.get("present") and "includesubdomains" not in raw:
         notes.append("HSTS without includeSubDomains: sibling subdomains can still be downgraded")
     return notes
+
+
+# ================================================================= pass 2 helpers
+# ---------------------------------------------------------------- HTTP (shared by http_headers, web_assessment, vuln_assessment)
+def deep_http(raw: list[Finding], rec: dict, name: str, port: int, sup: Suppressions) -> list[Finding]:
+    """Replace substring CSP matching with a directive parse, add the HSTS-subdomain note, then apply response-context filtering."""
+    from .plugin import finding
+    fs = [f for f in raw if f.rule_id != "http.csp.unsafe"]
+    csp = rec.get("headers", {}).get("content-security-policy", "")
+    url = rec.get("url", "")
+    if csp:
+        weak = csp_weaknesses(csp)
+        for suffix, sev, why in weak:
+            fs.append(finding(f"http.csp.{suffix}", "CSP weakness: " + why.split(":")[0], sev, name,
+                              f"The Content-Security-Policy was parsed directive by directive: {why}.", "Tighten the policy; use nonces or hashes instead of unsafe-inline.",
+                              "http", port=port, conf="high", evidence=[("http-headers", "Content-Security-Policy: " + csp[:300])], source="http", retest=f"curl -skI {url}"))
+        old = next((f for f in raw if f.rule_id == "http.csp.unsafe"), None)
+        if old and not any(w[0] in ("unsafe_inline", "unsafe_eval") for w in weak):
+            sup.drop(old, "false_positive", "'unsafe-inline' is present but a nonce/hash/'strict-dynamic' is also set; modern browsers ignore unsafe-inline then")
+    for note in hsts_notes(rec.get("hsts", {})):
+        fs.append(finding("http.hsts.subdomains", "HSTS does not cover subdomains", "info", name, note + ".",
+                          "Add includeSubDomains once every subdomain serves HTTPS.", "http", port=port,
+                          evidence=[("http-headers", rec.get("hsts", {}).get("raw", ""))], source="http", retest=f"curl -skI {url}"))
+    return refine_http_findings(fs, rec, sup)
+
+
+# ---------------------------------------------------------------- TLS
+def _parse_ts(s: str):
+    from datetime import datetime
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%b %d %H:%M:%S %Y %Z"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            pass
+    return None
+
+
+WEAK_CIPHER = re.compile(r"RC4|3DES|DES-CBC|_DES_|NULL|EXPORT|anon|MD5|RC2|IDEA", re.I)
+
+
+def refine_tls(findings: list[Finding], cert, host: str, sup: Suppressions) -> list[Finding]:
+    """Adds checks the engine lacks (negotiated cipher, SAN, validity period) and removes contradictions."""
+    from .plugin import finding
+    p = cert.port
+    ev = [("tls-cert", f"subject={cert.subject}; issuer={cert.issuer}; not_before={cert.not_before}; not_after={cert.not_after}; sans={', '.join(cert.sans[:6]) or '(none)'}")]
+    out = list(findings)
+    if cert.negotiated_cipher and WEAK_CIPHER.search(cert.negotiated_cipher):
+        out.append(finding("tls.cipher.weak", f"Weak cipher negotiated: {cert.negotiated_cipher}", "high", host,
+                           "The handshake settled on a cipher that is broken or too weak (RC4, 3DES, NULL, EXPORT, anonymous).", "Remove weak ciphers from the server configuration.",
+                           "tls", port=p, conf="high", evidence=[("tls-handshake", f"{cert.negotiated_protocol} {cert.negotiated_cipher}")], source="tls"))
+    if not cert.sans:
+        out.append(finding("tls.cert.no_san", "Certificate has no Subject Alternative Name", "medium", host,
+                           "Modern clients ignore the Common Name and need a SAN, so name checks can fail even though the CN looks right.",
+                           "Re-issue the certificate with the host names in subjectAltName.", "tls", port=p, conf="high", evidence=ev, source="tls"))
+    nb, na = _parse_ts(cert.not_before), _parse_ts(cert.not_after)
+    if nb and na and cert.chain_valid and not cert.self_signed:
+        days = (na - nb).days
+        if days > 398:
+            out.append(finding("tls.cert.long_validity", f"Publicly trusted certificate valid for {days} days", "low", host,
+                               "Browsers reject publicly trusted certificates valid for more than 398 days; this one is accepted here only because the local trust store allows it.",
+                               "Use certificates of 90 days or less with automated renewal.", "tls", port=p, conf="medium", evidence=ev, source="tls"))
+    if cert.self_signed:
+        for f in out:
+            if f.rule_id == "tls.cert.untrusted":
+                sup.drop(f, "duplicate", "self-signed certificate: already reported as tls.cert.self_signed, the untrusted-chain finding adds nothing")
+        out = [f for f in out if f.rule_id != "tls.cert.untrusted"]
+    untest = [v for v, s in cert.protocols.items() if s == "untestable"]
+    if untest:
+        for f in out:
+            if f.rule_id.startswith("tls.proto."):
+                continue
+        sup.note("coverage", "tls.proto", "protocol test coverage", host, f"{', '.join(untest)} could not be tested from this client, so their absence in the results is not a pass", "info")
+    return out
+
+
+# ---------------------------------------------------------------- hashes
+ALGO_BY_LEN = {32: ("md5",), 40: ("sha1",), 56: ("sha224",), 64: ("sha256",), 96: ("sha384",), 128: ("sha512",)}
+_HEX = re.compile(r"^[0-9a-fA-F]+$")
+
+
+def parse_expected(value: str) -> tuple[str, str]:
+    """'sha256:ab..' or bare hex (also tolerates a trailing '  filename' from sha256sum) -> (algo or '', lowercase hex). '' hex when invalid."""
+    v = (value or "").strip().split()[0] if (value or "").strip() else ""
+    algo = ""
+    if ":" in v:
+        algo, _, v = v.partition(":")
+        algo = algo.lower().replace("-", "")
+    v = v.lower()
+    return (algo, v) if _HEX.match(v or "x") else (algo, "")
+
+
+def parse_checksum_file(text: str) -> dict[str, str]:
+    """sha256sum/md5sum format: '<hex>  name' or '<hex> *name' (BSD 'SHA256 (name) = hex' also accepted)."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.match(r"^([0-9a-fA-F]{32,128})\s+\*?(.+)$", line) or None
+        if m:
+            out[m.group(2).strip()] = m.group(1).lower()
+            continue
+        m = re.match(r"^(?:MD5|SHA\d*|SHA-\d+)\s*\((.+)\)\s*=\s*([0-9a-fA-F]{32,128})$", line, re.I)
+        if m:
+            out[m.group(1)] = m.group(2).lower()
+    return out
+
+
+# ---------------------------------------------------------------- password policy
+def to_int(v, name: str, problems: list[str]) -> int | None:
+    if v is None or v == "":
+        return None
+    try:
+        if isinstance(v, bool):
+            raise ValueError
+        return int(str(v).strip())
+    except ValueError:
+        problems.append(f"{name} = {v!r} is not a number, so the checks that need it were skipped (not guessed)")
+        return None
+
+
+# ---------------------------------------------------------------- malware indicators
+CONTAINER_MAGIC = [(b"PK\x03\x04", "ZIP"), (b"\x1f\x8b", "gzip"), (b"BZh", "bzip2"), (b"\xfd7zXZ\x00", "xz"), (b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!", "RAR"),
+                   (b"\x89PNG", "PNG"), (b"\xff\xd8\xff", "JPEG"), (b"GIF8", "GIF"), (b"%PDF", "PDF"), (b"OggS", "Ogg"), (b"\x1aE\xdf\xa3", "Matroska/WebM"),
+                   (b"ID3", "MP3"), (b"RIFF", "RIFF media"), (b"\x00\x00\x00\x18ftyp", "MP4"), (b"\x00\x00\x00\x20ftyp", "MP4"), (b"wOFF", "WOFF font"), (b"wOF2", "WOFF2 font")]
+PACKER_SECTIONS = {"upx0": "UPX", "upx1": "UPX", "upx2": "UPX", ".aspack": "ASPack", ".adata": "ASPack", ".themida": "Themida", ".vmp0": "VMProtect",
+                   ".vmp1": "VMProtect", ".petite": "Petite", ".mpress1": "MPRESS", ".nsp0": "NsPack", "pec1": "PECompact"}
+
+
+def known_container(data: bytes) -> str:
+    for m, n in CONTAINER_MAGIC:
+        if data.startswith(m):
+            return n
+    return ""

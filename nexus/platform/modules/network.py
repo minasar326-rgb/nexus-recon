@@ -1,6 +1,7 @@
 """Network modules: discovery, port scanning, service enumeration. Each prefers the verified nmap tool and falls back to
 the built-in engine (which is real code, not a simulation). The result says which backend produced it."""
 from __future__ import annotations
+from collections import Counter
 
 import asyncio
 
@@ -111,7 +112,13 @@ class PortScan(Module):
             opens = [p for p in plist if p["state"] == "open"]
             for p in opens:
                 svc = Service(p["port"], "tcp", p.get("service") or service_name(p["port"]))
-                out.findings += risk.service_findings(addr, svc)
+                guess = not p.get("product")
+                for f in risk.service_findings(addr, svc):
+                    if guess and f.category != "version":
+                        lower_conf(f, "low", f"service name '{svc.name}' is a guess from the port number; no banner was read (run service_enum to identify it)")
+                    out.findings.append(f)
+            cl = Counter(p["state"] for p in plist)
+            out.data.setdefault("states", {})[addr] = dict(cl)
             if opens:
                 out.findings.append(finding("PORT-OPEN", f"{len(opens)} open TCP port(s) on {addr}", "info", addr,
                                             "Open ports: " + ", ".join(str(p["port"]) for p in opens),
