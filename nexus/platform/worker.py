@@ -78,7 +78,7 @@ def main() -> int:
             d["fingerprint"] = f.fingerprint
             fl.append(d)
         fl.sort(key=lambda d: (-SEVERITY_RANK[d["severity"]], d["rule_id"], d["asset"], d["port"] or 0))
-        res.update(ok=True, findings=fl, data=out.data, notes=out.notes, warnings=out.warnings, errors=out.errors, tools_used=sorted(set(out.tools_used)))
+        res.update(ok=True, findings=fl, data=out.data, notes=out.notes, warnings=out.warnings, errors=out.errors, tools_used=sorted(set(out.tools_used)), suppressed=out.suppressed)
     except asyncio.TimeoutError:
         res["error"] = f"module timed out after {job.get('timeout', 300)}s"
         res["timeout"] = True

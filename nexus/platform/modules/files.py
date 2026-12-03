@@ -304,89 +304,29 @@ ATTACK = [("LOG-WEB-SQLI", r"(?:union(?:%20|\+|\s)+select|information_schema|sle
 
 class LogAnalysis(Module):
     id, name, name_ar = "log_analysis", "Log Analysis", "تحليل السجلات"
-    description = "Parses auth/syslog and web access logs: brute force, success-after-failure, sudo use, scanner and injection patterns. Read-only."
+    description = ("Timestamp-aware analysis of auth/syslog and web access logs: brute force as a rate, success-after-failure ordering, "
+                   "status-aware web attack classification, scanner detection. Dropped candidates are listed with the reason. Read-only.")
     kind = FILE
 
     async def run(self, ctx):
+        from .loganalysis import analyze_log
+        import datetime
         out = ModuleOutput()
-        thr = int(ctx.options.get("brute_threshold", 10))
-        maxlines = int(ctx.options.get("max_lines", 500000))
         summary = []
         for t in ctx.targets:
             ok, why, p = ctx.policy.check_file(t)
             if not ok:
                 raise PermissionError(f"{t}: {why}")
-            a = p.name
-            fails: dict[str, list[str]] = defaultdict(list)
-            invalid: Counter = Counter()
-            oks: dict[str, list[str]] = defaultdict(list)
-            sudo, web_ip, web_status = Counter(), Counter(), Counter()
-            ok401: dict[str, int] = Counter()
-            atk: dict[str, list[str]] = defaultdict(list)
-            n = 0
-            with open(p, errors="replace") as f:
-                for line in f:
-                    n += 1
-                    if n > maxlines:
-                        out.warnings.append(f"{a}: stopped after {maxlines} lines")
-                        break
-                    m = SSH_FAIL.search(line)
-                    if m:
-                        fails[m.group(2)].append(m.group(1))
-                        continue
-                    m = SSH_INVALID.search(line)
-                    if m:
-                        invalid[m.group(2)] += 1
-                        continue
-                    m = SSH_OK.search(line)
-                    if m:
-                        oks[m.group(2)].append(m.group(1))
-                        continue
-                    m = SUDO.search(line)
-                    if m:
-                        sudo[m.group(1)] += 1
-                        continue
-                    m = WEB.match(line)
-                    if m:
-                        ip, _, _, path, st, _ = m.groups()
-                        web_ip[ip] += 1
-                        web_status[st] += 1
-                        if st in ("401", "403"):
-                            ok401[ip] += 1
-                        for rid, rx, label in ATTACK:
-                            if re.search(rx, path, re.I):
-                                atk[rid].append(f"{ip} {path[:100]}")
-            for ip, users in fails.items():
-                cnt = len(users) + invalid.get(ip, 0)
-                if cnt >= thr:
-                    sev = "high"
-                    out.findings.append(finding("LOG-SSH-BRUTE", f"SSH brute force from {ip} ({cnt} failures)", sev, a,
-                                                f"{cnt} failed logins targeting {len(set(users))} account(s).", "Block the source, enable fail2ban or key-only SSH.", "log",
-                                                evidence=[("log", f"{ip}: {cnt} failures; accounts: {', '.join(sorted(set(users))[:8])}")], source="auth-log"))
-                    if ip in oks:
-                        out.findings.append(finding("LOG-SSH-COMPROMISE", f"Successful SSH login from {ip} after {cnt} failures", "critical", a,
-                                                    "A source that brute-forced the host later authenticated: treat the account as possibly compromised.",
-                                                    "Investigate the session, rotate credentials for the account, review authorized_keys.", "log", conf="medium",
-                                                    verification="inferred", evidence=[("log", f"{ip}: accepted for {', '.join(sorted(set(oks[ip])))}")], source="auth-log"))
-            for ip, cnt in invalid.items():
-                if ip not in fails and cnt >= thr:
-                    out.findings.append(finding("LOG-SSH-ENUM", f"SSH user enumeration from {ip} ({cnt} invalid users)", "medium", a, "Probing for valid account names.",
-                                                "Block the source; keep password auth off.", "log", evidence=[("log", f"{ip}: {cnt} invalid-user attempts")], source="auth-log"))
-            for u, c in sudo.items():
-                out.findings.append(finding("LOG-SUDO", f"sudo used by {u} ({c} commands)", "info", a, "Privileged command execution recorded.", "Review unusual commands.", "log",
-                                            evidence=[("log", f"{u}: {c} sudo commands")], source="auth-log"))
-            for ip, c in ok401.items():
-                if c >= thr * 3:
-                    out.findings.append(finding("LOG-WEB-AUTHFAIL", f"Repeated 401/403 from {ip} ({c})", "medium", a, "Possible credential guessing or forced browsing.", "Rate-limit or block.", "log",
-                                                evidence=[("log", f"{ip}: {c} denied requests")], source="web-log"))
-            for rid, rx, label in ATTACK:
-                if atk.get(rid):
-                    hits = atk[rid]
-                    out.findings.append(finding(rid, f"{label} in requests ({len(hits)})", "medium" if rid != "LOG-WEB-SCANNER" else "low", a,
-                                                "Requests matching this pattern were logged. Whether they succeeded depends on the response codes and the application.",
-                                                "Check responses for these requests, deploy a WAF rule and keep software patched.", "log", conf="medium", verification="inferred",
-                                                evidence=[("log", "\n".join(hits[:6]))], source="web-log"))
-            summary.append({"file": a, "lines": min(n, maxlines), "ssh_failure_sources": len(fails), "ssh_success_sources": len(oks),
-                            "web_requests": sum(web_ip.values()), "web_status": dict(web_status), "top_web_ips": web_ip.most_common(5)})
+            year = int(ctx.options.get("year") or datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc).year)
+            with open(p, errors="replace") as fh:
+                res = analyze_log(fh, p.name, threshold=int(ctx.options.get("brute_threshold", 10)), window_s=float(ctx.options.get("window_seconds", 600)),
+                                  year=year, trusted_ips=list(ctx.options.get("trusted_ips", [])), maxlines=int(ctx.options.get("max_lines", 500000)))
+            out.findings += res["findings"]
+            out.suppressed += res["suppressed"]
+            summary.append(res["summary"])
+            if res["summary"]["lines"] >= int(ctx.options.get("max_lines", 500000)):
+                out.warnings.append(f"{p.name}: stopped at the line limit")
+            if res["summary"]["unparsed_lines"]:
+                out.notes.append(f"{p.name}: {res['summary']['unparsed_lines']} line(s) were not SSH/sudo/web access lines and were ignored")
         out.data["files"] = summary
         return out

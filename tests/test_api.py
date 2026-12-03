@@ -63,7 +63,7 @@ def test_jwt_tampering_and_alg_none(env):
     _, c = env
     tok = login(c, "admin").json()["access_token"]
     h, b, s_ = tok.split(".")
-    assert c.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {h}.{b}.{s_[:-2]}xx"}).status_code == 401
+    assert c.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {h}.{b}.{("A" if s_[0] != "A" else "B") + s_[1:]}"}).status_code == 401
     import base64
     import json
     none_h = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()

@@ -75,6 +75,8 @@ def parse_nmap_xml(xml: str) -> dict[str, Any]:
                 "service": sv.get("name", "") if sv is not None else "", "product": sv.get("product", "") if sv is not None else "",
                 "version": sv.get("version", "") if sv is not None else "", "extrainfo": sv.get("extrainfo", "") if sv is not None else "",
                 "tunnel": sv.get("tunnel", "") if sv is not None else "", "method": sv.get("method", "") if sv is not None else "",
+                "conf": int(sv.get("conf", "0") or 0) if sv is not None else 0, "ostype": sv.get("ostype", "") if sv is not None else "",
+                "scripts": {sc.get("id", ""): (sc.get("output", "") or "")[:600] for sc in p.findall("script")},
                 "cpe": [c.text for c in p.findall("service/cpe") if c.text]})
         rec["os"] = [{"name": m.get("name", ""), "accuracy": int(m.get("accuracy", "0"))} for m in h.findall("os/osmatch")][:3]
         hosts.append(rec)

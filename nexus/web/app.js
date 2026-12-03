@@ -415,7 +415,10 @@ pages.prun = async (id) => {
     body.push(h("div", { class: "card" }, h("h2", {}, t("findings") + " (" + (res.findings || []).length + ")"), table([{ label: t("severity"), cell: (f) => sev(f.severity) }, { label: t("asset"), cell: (f) => f.asset + (f.port ? ":" + f.port : "") },
       { label: t("title"), key: "title" }, { label: t("verification"), cell: (f) => t(f.verification) }], res.findings || [], null)));
     for (const f of (res.findings || []).slice(0, 25)) body.push(h("details", { class: "card" }, h("summary", {}, sev(f.severity), " ", f.title), h("p", {}, f.description),
+      (f.reasons || []).length ? h("p", { class: "sub" }, h("b", {}, t("why") + ": "), (f.reasons || []).join(" | ")) : null,
       (f.evidence || []).map((e) => h("pre", { class: "code" }, e.kind + ": " + e.data)), h("p", {}, h("b", {}, t("remediation") + ": "), f.remediation)));
+    if ((res.suppressed || []).length) body.push(h("div", { class: "card" }, h("h2", {}, t("suppressed") + " (" + res.suppressed.length + ")"), table([{ label: t("title"), cell: (x) => x.title + " · " + x.asset },
+      { label: t("why"), key: "reason" }], res.suppressed, null)));
     if ((res.errors || []).length) body.push(h("div", { class: "err" }, h("b", {}, t("errors") + ": "), res.errors.join(" | ")));
     if ((res.warnings || []).length) body.push(h("div", { class: "warn" }, h("b", {}, t("warnings") + ": "), res.warnings.join(" | ")));
   }

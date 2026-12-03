@@ -210,7 +210,8 @@ def test_log_analysis_detects_bruteforce_and_compromise(eng, tmp_path):
     f.write_text("\n".join(lines))
     r = run(eng, "log_analysis", [str(f)])
     assert r.status == "completed", r.error
-    assert {"LOG-SSH-BRUTE", "LOG-SSH-COMPROMISE", "LOG-SUDO"} <= rules(r)
+    assert {"LOG-SSH-BRUTE", "LOG-SSH-COMPROMISE"} <= rules(r)
+    assert "LOG-SUDO" not in rules(r)                 # routine sudo is summarised, not a finding (see tests/test_accuracy.py)
     brute = [x for x in r.result["findings"] if x["rule_id"] == "LOG-SSH-BRUTE"]
     assert len(brute) == 1 and "203.0.113.9" in brute[0]["title"]          # the single failure from .7 is not brute force
 
@@ -221,7 +222,9 @@ def test_log_analysis_web_patterns(eng, tmp_path):
                  '1.2.3.4 - - [03/Dec/2026:10:00:01 +0000] "GET /../../etc/passwd HTTP/1.1" 404 5\n'
                  '1.2.3.4 - - [03/Dec/2026:10:00:02 +0000] "GET /.env HTTP/1.1" 404 5\n')
     r = run(eng, "log_analysis", [str(f)])
-    assert {"LOG-WEB-SQLI", "LOG-WEB-TRAVERSAL", "LOG-WEB-SCANNER"} <= rules(r)
+    assert {"LOG-WEB-SQLI", "LOG-WEB-TRAVERSAL"} <= rules(r)
+    assert "LOG-WEB-SCANNER" not in rules(r)          # one 404 on /.env is noise, not a scanner
+    assert any(x["rule_id"] == "LOG-WEB-SCANNER" for x in r.result["suppressed"])
 
 
 def test_malware_static_never_executes_and_reports_indicators(eng, tmp_path):

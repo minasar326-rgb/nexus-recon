@@ -27,16 +27,52 @@ def _read(p: Path) -> str | None:
 
 
 def parse_sshd(text: str) -> dict[str, str]:
-    out = {}
-    for line in text.splitlines():
+    """Global section only, first value wins (OpenSSH semantics). Kept for callers that pass a single string."""
+    return effective_sshd(text, None)["config"]
+
+
+def effective_sshd(text: str, root: Path | None, _depth: int = 0) -> dict:
+    """sshd_config as sshd reads it: first value wins, `Include` files are expanded in place (Ubuntu/Debian ship
+    sshd_config.d/*.conf, which usually override the main file), and `Match` blocks are recorded as conditional
+    overrides instead of being ignored or mistaken for global settings.
+    -> {"config": {key: value}, "source": {key: "file:line"}, "match_blocks": [{"criteria", "settings"}]}"""
+    cfg: dict[str, str] = {}
+    src: dict[str, str] = {}
+    matches: list[dict] = []
+    cur: dict | None = None
+    for ln, line in enumerate(text.splitlines(), 1):
         line = line.split("#", 1)[0].strip()
-        if not line or line.lower().startswith("match "):
-            if line.lower().startswith("match "):
-                break
+        if not line:
             continue
-        k, _, v = line.partition(" ")
-        out.setdefault(k.lower(), v.strip())
-    return out
+        mm = re.match(r"(\S+?)(?:\s*=\s*|\s+)(.*)", line)
+        k, v = (mm.group(1), mm.group(2)) if mm else (line, "")
+        k, v = k.lower(), v.strip().strip('"')
+        if k == "match":
+            cur = {"criteria": v, "settings": {}}
+            matches.append(cur)
+            continue
+        if cur is not None:
+            cur["settings"].setdefault(k, v)
+            continue
+        if k == "include" and root is not None and _depth < 3:
+            import glob
+            for pat in v.split():
+                full = str(root / pat.lstrip("/")) if pat.startswith("/") else str(root / "etc/ssh" / pat)
+                for fp in sorted(glob.glob(full)):
+                    try:
+                        sub = effective_sshd(Path(fp).read_text(errors="replace"), root, _depth + 1)
+                    except OSError:
+                        continue
+                    for kk, vv in sub["config"].items():
+                        if kk not in cfg:
+                            cfg[kk] = vv
+                            src[kk] = f"{Path(fp).name}:{sub['source'].get(kk, '?').split(':')[-1]}"
+                    matches += sub["match_blocks"]
+            continue
+        if k not in cfg:
+            cfg[k] = v
+            src[k] = f"sshd_config:{ln}"
+    return {"config": cfg, "source": src, "match_blocks": matches}
 
 
 class LinuxAudit(Module):
@@ -69,20 +105,47 @@ class LinuxAudit(Module):
         if sshd is None:
             skipped.append("sshd_config not present or unreadable")
         else:
-            c = parse_sshd(sshd)
+            eff = effective_sshd(sshd, root)
+            c, srcmap, matches = eff["config"], eff["source"], eff["match_blocks"]
             out.data["sshd"] = c
-            ev = lambda k: [("config", f"/etc/ssh/sshd_config: {k} {c.get(k, '(default)')}")]
-            if c.get("permitrootlogin", "").lower() == "yes":
-                out.findings.append(finding("LIN-SSH-ROOT", "SSH allows direct root login", "high", host, "PermitRootLogin is yes.",
+            out.data["sshd_match_blocks"] = matches
+            where = lambda k: srcmap.get(k, "default")
+            ev = lambda k, dflt="(default)": [("config", f"sshd effective {k} = {c.get(k, dflt)} (from {where(k)})")]
+            low = lambda k, d="": c.get(k, d).lower()
+            if low("permitrootlogin") == "yes":
+                out.findings.append(finding("LIN-SSH-ROOT", "SSH allows direct root login with a password", "high", host,
+                                            "PermitRootLogin is yes (the OpenSSH default is prohibit-password, so this was set on purpose).",
                                             "Set PermitRootLogin no (or prohibit-password) and use a normal user with sudo.", "linux", evidence=ev("permitrootlogin")))
-            if c.get("permitemptypasswords", "").lower() == "yes":
+            elif "permitrootlogin" in c:
+                out.suppressed.append({"kind": "false_positive", "rule_id": "LIN-SSH-ROOT", "title": "root login over SSH", "asset": host, "port": None, "severity": "info",
+                                       "reason": f"PermitRootLogin is '{c.get('permitrootlogin', '(default: prohibit-password)')}': root cannot log in with a password"})
+            if low("permitemptypasswords") == "yes":
                 out.findings.append(finding("LIN-SSH-EMPTYPW", "SSH allows empty passwords", "critical", host, "PermitEmptyPasswords is yes.",
                                             "Set PermitEmptyPasswords no.", "linux", evidence=ev("permitemptypasswords")))
-            if c.get("passwordauthentication", "yes").lower() == "yes":
-                out.findings.append(finding("LIN-SSH-PWAUTH", "SSH password authentication is enabled", "medium", host,
-                                            "Password logins are exposed to brute force.", "Use key-based authentication and set PasswordAuthentication no.",
-                                            "linux", conf="medium", evidence=ev("passwordauthentication")))
-            if c.get("protocol", "2").strip() == "1":
+            pw = low("passwordauthentication", "yes") == "yes"
+            kbd = low("kbdinteractiveauthentication", low("challengeresponseauthentication", "no")) == "yes" and low("usepam", "yes") == "yes"
+            if pw:
+                f = finding("LIN-SSH-PWAUTH", "SSH password authentication is enabled", "medium", host,
+                            "Password logins are exposed to brute force.", "Use key-based authentication and set PasswordAuthentication no.",
+                            "linux", conf="high", evidence=ev("passwordauthentication", "yes (default)"))
+                if low("authenticationmethods"):
+                    f.reasons.append(f"AuthenticationMethods={c['authenticationmethods']} may require a second factor in addition to the password")
+                    f.confidence = "medium"
+                out.findings.append(f)
+            elif kbd:
+                out.findings.append(finding("LIN-SSH-KBDPW", "Password login is still possible through keyboard-interactive/PAM", "medium", host,
+                                            "PasswordAuthentication is no, but KbdInteractiveAuthentication and UsePAM are on, so PAM can still ask for a password.",
+                                            "Set KbdInteractiveAuthentication no (or ChallengeResponseAuthentication no on older OpenSSH).", "linux", conf="medium",
+                                            evidence=ev("kbdinteractiveauthentication")))
+            for mb in matches:
+                st = mb["settings"]
+                risky = [k for k in ("permitrootlogin", "passwordauthentication", "permitemptypasswords") if st.get(k, "").lower() in ("yes",)]
+                if risky:
+                    out.findings.append(finding("LIN-SSH-MATCH", f"Match block re-enables {', '.join(risky)} for '{mb['criteria'][:60]}'", "medium", host,
+                                                "A conditional Match block overrides the global SSH hardening for some users, hosts or addresses.",
+                                                "Review the Match block and keep it as narrow as possible.", "linux", conf="high",
+                                                evidence=[("config", f"Match {mb['criteria']}: " + ", ".join(f"{k} {st[k]}" for k in risky))]))
+            if low("protocol", "2").strip() == "1":
                 out.findings.append(finding("LIN-SSH-V1", "SSH protocol 1 enabled", "high", host, "Protocol 1 is obsolete and broken.", "Remove Protocol 1.",
                                             "linux", evidence=ev("protocol")))
             try:

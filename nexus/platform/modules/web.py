@@ -13,6 +13,7 @@ from ...engines.net import RateLimiter, tcp_probe
 from ...models import Evidence
 from ...ports import parse_ports
 from ...scope import ScopeError, parse_rule, resolved_allowed
+from ..analysis import Suppressions, csp_weaknesses, hsts_notes, refine_http_findings
 from ..plugin import NETWORK, Module, ModuleOutput, finding
 from ._net import is_ip, net_units
 
@@ -232,18 +233,41 @@ class HttpHeaders(Module):
         units, out.notes = await net_units(ctx)
         ports = parse_ports(str(ctx.options.get("ports", "80,443,8080,8443")))
         grades = []
+        sup = Suppressions()
         for addr, name in units:
             sni = name if name and not is_ip(name) else None
             for p in await _open_ports(addr, ports):
                 rec = await httpeng.analyze_http(addr, p, p in (443, 8443), ctx.scope, sni, timeout=float(ctx.options.get("timeout", 8)))
                 if rec.get("error") or "status" not in rec:
                     continue
-                fs = [f for f in risk.http_findings(name or addr, rec, True) if f.rule_id.startswith("http.")]
+                raw = [f for f in risk.http_findings(name or addr, rec, True) if f.rule_id.startswith("http.")]
+                fs = []
+                for f in raw:
+                    if f.rule_id == "http.csp.unsafe":       # replaced by a real CSP parse below (substring matching over-reports)
+                        continue
+                    fs.append(f)
+                csp = rec.get("headers", {}).get("content-security-policy", "")
+                url = rec["url"]
+                if csp:
+                    for suffix, sev, why in csp_weaknesses(csp):
+                        fs.append(finding(f"http.csp.{suffix}", "CSP weakness: " + why.split(":")[0], sev, name or addr,
+                                          f"The Content-Security-Policy was parsed directive by directive: {why}.", "Tighten the policy; use nonces or hashes instead of unsafe-inline.",
+                                          "http", port=p, conf="high", evidence=[("http-headers", "Content-Security-Policy: " + csp[:300])], source="http",
+                                          retest=f"curl -skI {url}"))
+                    if any(f.rule_id == "http.csp.unsafe" for f in raw) and not any(w[0] in ("unsafe_inline", "unsafe_eval") for w in csp_weaknesses(csp)):
+                        src = next(f for f in raw if f.rule_id == "http.csp.unsafe")
+                        sup.drop(src, "false_positive", "'unsafe-inline' is present but a nonce/hash/'strict-dynamic' is also set; modern browsers ignore unsafe-inline then")
+                for note in hsts_notes(rec.get("hsts", {})):
+                    fs.append(finding("http.hsts.subdomains", "HSTS does not cover subdomains", "info", name or addr, note + ".",
+                                      "Add includeSubDomains once every subdomain serves HTTPS.", "http", port=p, evidence=[("http-headers", rec.get("hsts", {}).get("raw", ""))],
+                                      source="http", retest=f"curl -skI {url}"))
+                fs = refine_http_findings(fs, rec, sup)
                 out.findings += fs
                 penalty = sum({"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}[f.severity] for f in fs)
                 g = next(l for l, t in GRADES if penalty <= t)
                 grades.append({"url": rec["url"], "status": rec["status"], "grade": g, "penalty": penalty, "headers": rec["headers"]})
         out.data = {"endpoints": grades}
+        out.suppressed = sup.items
         if not grades:
             out.notes.append("no HTTP endpoint answered")
         return out

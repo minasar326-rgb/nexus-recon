@@ -324,7 +324,7 @@ class PlatformEngine:
             "started_at": run.started_at, "duration_s": round(elapsed, 3), "findings": r["findings"], "severity": sev, "data": r["data"],
             "notes": r["notes"], "warnings": r["warnings"], "errors": r["errors"], "backend": (r["data"] or {}).get("backend", ""),
             "digest": stable_digest(r["findings"], {k: v for k, v in (r["data"] or {}).items() if k != "summary"}),
-            "executed_by": run.actor,
+            "executed_by": run.actor, "suppressed": r.get("suppressed", []),
         }
         return "completed", "", res
 

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 
-from ...engines import discovery, fingerprint, portscan, risk
+from ...engines import correlate, discovery, fingerprint, portscan, risk
 from ...engines.net import RateLimiter
 from ...models import Service
 from ...ports import parse_ports, service_name
+from ..analysis import Suppressions, lower_conf, refine_version_findings, service_confidence
 from ..plugin import NETWORK, Module, ModuleOutput, finding
 from ._net import net_units, parse_nmap_xml, port_spec_arg
 
@@ -131,6 +132,7 @@ class ServiceEnum(Module):
         res: dict[str, list] = {}
         use_nmap = _nmap_ok(ctx)
         backend = "builtin-fingerprint"
+        sup, tcpwrapped = Suppressions(), []
         for addr, name in units:
             services: list[Service] = []
             if use_nmap:
@@ -144,23 +146,39 @@ class ServiceEnum(Module):
                 backend = f"nmap {parsed['version']}"
                 for h in parsed["hosts"]:
                     for p in h["ports"]:
-                        if p["state"] == "open":
-                            s = Service(p["port"], "tcp", p["service"] or service_name(p["port"]), p["product"], p["version"],
-                                        tls=p["tunnel"] == "ssl", confidence="high" if p["method"] == "probed" else "medium",
-                                        method="probe-match" if p["method"] == "probed" else "port-guess")
-                            s.info["extra"] = p["extrainfo"]
-                            services.append(s)
+                        if p["state"] != "open":
+                            continue
+                        conf, why = service_confidence(p)
+                        banner = " ".join(x for x in (p["product"], p["version"], p["extrainfo"]) if x)
+                        s = Service(p["port"], "tcp", p["service"] or service_name(p["port"]), p["product"], p["version"],
+                                    tls=p["tunnel"] == "ssl", banner=banner, confidence=conf,
+                                    method="probe-match" if p["method"] == "probed" else "port-guess")
+                        s.info["extra"] = p["extrainfo"]
+                        s.info["why_confidence"] = why
+                        if p["service"] == "tcpwrapped":
+                            sup.note("false_positive", "svc.tcpwrapped", f"tcp/{p['port']} tcpwrapped", addr,
+                                     "the port accepted the connection and closed it (tcpwrapper or a firewall), so no service findings were derived from it")
+                            tcpwrapped.append(p["port"])
+                            continue
+                        services.append(s)
             else:
                 scan = await portscan.scan_ports(addr, ports, float(ctx.options.get("timeout", 1.5)), 1, 200, RateLimiter(0))
                 openp = [p.port for p in scan if p.state == "open"]
                 services = await fingerprint.fingerprint_many(addr, openp, 2.5, active=False) if openp else []
             res[addr] = [{"port": s.port, "name": s.name, "product": s.product, "version": s.version, "tls": s.tls,
-                          "confidence": s.confidence, "method": s.method} for s in services]
+                          "confidence": s.confidence, "method": s.method, "why": s.info.get("why_confidence", "")} for s in services]
             for s in services:
-                out.findings += risk.service_findings(addr, s)
+                fs = risk.service_findings(addr, s)
+                fs = refine_version_findings(fs, s.product, s.version, s.info.get("extra", ""), s.banner, sup)
+                for f in fs:
+                    if s.confidence == "low" and f.category != "version":
+                        lower_conf(f, "low", s.info.get("why_confidence", "service identity is a guess"))
+                out.findings += fs
+        out.findings = correlate.dedupe_findings(out.findings)
+        out.suppressed = sup.items
         if use_nmap:
             out.tools_used.append("nmap")
         else:
             out.notes.append("nmap is not available: used the built-in fingerprint engine")
-        out.data = {"backend": backend, "services": res}
+        out.data = {"backend": backend, "services": res, "tcpwrapped_ports": tcpwrapped}
         return out

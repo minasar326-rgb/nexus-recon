@@ -30,6 +30,7 @@ class ModuleOutput:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     tools_used: list[str] = field(default_factory=list)
+    suppressed: list[dict] = field(default_factory=list)   # findings filtered out, each with a written reason
 
 
 def finding(rule: str, title: str, sev: str, asset: str, desc: str, fix: str, category: str, *, port: int | None = None,
