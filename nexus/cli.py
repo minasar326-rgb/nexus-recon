@@ -251,13 +251,96 @@ def build_parser():
     s.add_argument("new")
     s.add_argument("--format", choices=["text", "json"], default="text")
     s.set_defaults(fn=cmd_diff)
+    s = sub.add_parser("login", help="log in to a NEXUS server (stores a token)")
+    s.add_argument("--url"); s.add_argument("--username", required=True); s.add_argument("--totp")
+    s.set_defaults(fn=lambda a: __import__("nexus.client", fromlist=["x"]).login(a))
+    s = sub.add_parser("serve", help="run the API server")
+    s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8000); s.add_argument("--database")
+    s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("admin", help="administration on the local database")
+    sa = s.add_subparsers(dest="act", required=True)
+    x = sa.add_parser("create-user"); x.add_argument("username"); x.add_argument("--role", default="admin", choices=["admin", "analyst", "auditor", "viewer"])
+    x.add_argument("--database"); x.set_defaults(fn=cmd_admin_create)
     s = sub.add_parser("bench", help="accuracy + reproducibility benchmark on the built-in lab")
     s.add_argument("--runs", type=int, default=3)
     s.set_defaults(fn=cmd_bench)
     return p
 
 
+def cmd_serve(a):
+    import uvicorn
+    from .api.app import Settings, create_app
+    st = Settings()
+    if a.database:
+        st.database_url = a.database
+    uvicorn.run(create_app(st), host=a.host, port=a.port, log_level="info")
+    return 0
+
+
+def cmd_admin_create(a):
+    import getpass
+    from .api.app import Settings
+    from . import db, services
+    st = Settings()
+    if a.database:
+        st.database_url = a.database
+    pw = os.environ.get("NEXUS_PASSWORD") or getpass.getpass("password: ")
+    try:
+        services.bootstrap_user(db.init_db(st.database_url), a.username, pw, a.role)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"created {a.role} {a.username}")
+    return 0
+
+
+REMOTE = {("scope", "list"), ("scan", "create"), ("scan", "status"), ("scan", "stop"), ("results", "show"),
+          ("assets", "list"), ("report", "export"), ("user", "list"), ("audit", "show")}
+
+
+def remote_parser():
+    from . import client as cl
+    p = argparse.ArgumentParser(prog="nexus")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def grp(name, action, fn, args):
+        g = sub.choices.get(name) or sub.add_parser(name).add_subparsers(dest="act", required=True)
+        if name not in sub.choices:
+            pass
+        s = g.add_parser(action)
+        for flags, kw in args:
+            s.add_argument(*flags, **kw)
+        s.set_defaults(fn=fn)
+    P = lambda: (("--project",), {"required": True})
+    sc = sub.add_parser("scope").add_subparsers(dest="act", required=True)
+    sc.add_parser("list").set_defaults(fn=cl.scope_list)
+    sa = sub.add_parser("assets").add_subparsers(dest="act", required=True)
+    x = sa.add_parser("list"); x.add_argument("--project", required=True); x.set_defaults(fn=cl.assets_list)
+    ss = sub.add_parser("scan").add_subparsers(dest="act", required=True)
+    x = ss.add_parser("create"); x.add_argument("targets", nargs="+"); x.add_argument("--project", required=True)
+    x.add_argument("--scope", required=True); x.add_argument("--policy", default="standard"); x.add_argument("-p", "--ports")
+    x.add_argument("--active", action="store_true"); x.add_argument("--wait", action="store_true"); x.set_defaults(fn=cl.scan_create)
+    x = ss.add_parser("status"); x.add_argument("scan"); x.set_defaults(fn=cl.scan_status)
+    x = ss.add_parser("stop"); x.add_argument("scan"); x.set_defaults(fn=cl.scan_stop)
+    rs = sub.add_parser("results").add_subparsers(dest="act", required=True)
+    x = rs.add_parser("show"); x.add_argument("--scan"); x.add_argument("--project"); x.add_argument("--status", default="open"); x.set_defaults(fn=cl.results_show)
+    rp = sub.add_parser("report").add_subparsers(dest="act", required=True)
+    x = rp.add_parser("export"); x.add_argument("--project", required=True); x.add_argument("--format", choices=["json", "csv"], default="json")
+    x.add_argument("-o", "--output"); x.set_defaults(fn=cl.report_export)
+    us = sub.add_parser("user").add_subparsers(dest="act", required=True)
+    us.add_parser("list").set_defaults(fn=cl.user_list)
+    au = sub.add_parser("audit").add_subparsers(dest="act", required=True)
+    x = au.add_parser("show"); x.add_argument("--limit", type=int, default=50); x.add_argument("--verify", action="store_true"); x.set_defaults(fn=cl.audit_show)
+    return p
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) >= 2 and (argv[0], argv[1]) in REMOTE:
+        a = remote_parser().parse_args(argv)
+        return a.fn(a) or 0
+    if argv[:2] == ["scope", "validate"]:
+        argv = ["scope"] + argv[2:]
     a = build_parser().parse_args(argv)
     return a.fn(a)
 

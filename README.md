@@ -10,8 +10,8 @@
 
 | Stage | Content | State |
 |---|---|---|
-| 1 | Recon engine + CLI (this release) | done, 69 tests |
-| 2 | Storage + REST API (SQLite/PostgreSQL, auth, RBAC, audit) | planned |
+| 1 | Recon engine + CLI | done |
+| 2 | Storage + REST API (SQLite/PostgreSQL, auth, MFA, RBAC, API keys, hash-chained audit) | done, 88 tests total |
 | 3 | Web dashboard (Arabic RTL / English) | planned |
 | 4 | PDF/HTML reports, Docker, hardening, full docs | planned |
 
@@ -86,6 +86,33 @@ allow_public       # only if you really are authorized for public addresses
 ```
 JSON form: `{"name":"lab","include":["10.0.0.0/24"],"exclude":["10.0.0.5"],"allow_public":false}`.
 
+## Platform mode (API + users)
+
+```bash
+export NEXUS_SECRET="$(python3 -c 'import secrets;print(secrets.token_urlsafe(48))')"   # or let NEXUS create .nexus_secret (0600)
+python -m nexus admin create-user admin --role admin      # first admin (password prompt; 12+ chars, mixed case, digit)
+python -m nexus serve --port 8000                          # API docs: http://127.0.0.1:8000/docs
+python -m nexus login --url http://127.0.0.1:8000 --username admin
+```
+Workflow: create project → analyst proposes a **scope** → an **admin approves** it → scans may run only inside approved scopes (re-checked at execution; a revoked scope stops queued scans).
+
+| Command (needs `nexus login` or `NEXUS_API_KEY`) | Purpose |
+|---|---|
+| `nexus scope list` / `nexus scope validate ...` | list API scopes / validate locally |
+| `nexus scan create TARGET... --project P --scope S [--policy] [-p] [--active] [--wait]` | queue a scan |
+| `nexus scan status ID` / `nexus scan stop ID` | progress / cooperative stop |
+| `nexus results show [--scan ID] [--project P] [--status open]` | services and findings |
+| `nexus assets list --project P` | asset inventory with risk |
+| `nexus report export --project P --format json|csv [-o FILE]` | export findings |
+| `nexus user list` | users (admin) |
+| `nexus audit show [--limit N] [--verify]` | audit log and hash-chain verification |
+| `nexus admin create-user NAME --role R [--database URL]` | bootstrap users locally |
+
+**Settings (environment):** `NEXUS_DATABASE_URL` (default `sqlite:///nexus.db`; PostgreSQL: `postgresql+psycopg://user:pw@host/db`), `NEXUS_SECRET`, `NEXUS_TOKEN_TTL_MIN` (60), `NEXUS_ADMIN_IPS` (CIDR allow-list for admin actions), `NEXUS_VIEWER_EXPORT=1`, `NEXUS_FOUR_EYES=1` (a scope's creator cannot approve it), `NEXUS_CORS_ORIGINS`.
+
+**Roles:** admin (all) · analyst (run scans, view, export, review findings) · auditor (view, audit logs, export) · viewer (view; export only if `NEXUS_VIEWER_EXPORT=1`).
+**Security controls:** scrypt password hashing, 12+ char policy, lockout after 5 failures (15 min), TOTP MFA, revocable JWT sessions (HS256 only, `alg=none` rejected), hashed API keys with rotation/expiry, hash-chained audit log (`/api/v1/audit/verify` detects any edit), security headers, SQL injection safe by construction (ORM, bound parameters), every sensitive action audited including denials.
+
 ## What the engine does
 
 1. **Asset discovery**: TCP liveness (any SYN/ACK *or* RST proves the host is up), ARP cache MAC + vendor, reverse DNS.
@@ -101,7 +128,7 @@ JSON form: `{"name":"lab","include":["10.0.0.0/24"],"exclude":["10.0.0.5"],"allo
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q            # 69 tests: unit, property-based (Hypothesis), integration against the lab
+python -m pytest -q            # 88 tests: unit, property-based (Hypothesis), integration against the lab
 python -m pytest --cov=nexus   # coverage
 ```
 

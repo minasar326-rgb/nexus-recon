@@ -22,3 +22,6 @@ Asset = sha256("asset"+address); Service = (port, proto, name); Finding fingerpr
 
 ## Roadmap
 Stage 2: SQLAlchemy models for the spec's tables (users, roles, permissions, projects, scopes, assets, scans, scan_jobs, results, services, vulnerabilities, certificates, dns_records, evidence, audit_logs, api_keys, reports), FastAPI, JWT + API keys, RBAC (Admin/Analyst/Auditor/Viewer), hash-chained audit log. Stage 3: dashboard. Stage 4: reports, Docker.
+
+## Stage 2 (implemented)
+`nexus/db.py` 19 tables (spec's 18 + sessions). `nexus/services.py`: RBAC seed, hash-chained audit, `ingest()` (assets first/last seen, finding lifecycle open/resolved/false_positive/accepted, evidence), `ScanManager` (background thread per scan, cooperative stop, scope re-check at run time). `nexus/api/app.py`: REST API v1. The in-process worker replaces Redis; a Redis/Celery queue can be swapped in behind `ScanManager.submit` (documented extension point).
