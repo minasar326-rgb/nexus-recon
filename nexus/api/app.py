@@ -112,6 +112,11 @@ class MfaIn(BaseModel):
     code: str
 
 
+class VerifyBody(BaseModel):
+    report_id: str = Field(min_length=1, max_length=32)
+    sha256: str = Field(min_length=64, max_length=64)
+
+
 def create_app(settings: Optional[Settings] = None, start_workers: bool = True) -> FastAPI:
     st = settings or Settings()
     st.ensure_secret()
@@ -738,6 +743,61 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
             w.writerow([v["asset"], v["port"] or "", v["severity"], v["confidence"], v["verification"], v["risk_score"], v["status"],
                         v["rule_id"], v["title"], v["remediation"]])
         return PlainTextResponse(buf.getvalue(), media_type="text/csv")
+
+    # ------------------------------------------------------------ reports (signed)
+    @app.get(f"{api}/projects/{{project_id}}/report", tags=["reports"])
+    def report(project_id: str, kind: str = "technical", fmt: str = "html", lang: str = "ar",
+               p: Principal = Depends(authenticate), s: Session = Depends(get_db)):
+        from .. import reports as rep
+        if not can_export(p):
+            svc.audit(s, p.name, "report.export", project_id, {}, p.ip, "denied")
+            raise HTTPException(403, "missing permission: report.export")
+        if kind not in ("technical", "executive"):
+            raise HTTPException(422, "kind must be technical or executive")
+        if fmt not in ("html", "pdf", "json", "csv"):
+            raise HTTPException(422, "fmt must be html, pdf, json or csv")
+        if lang not in ("ar", "en"):
+            raise HTTPException(422, "lang must be ar or en")
+        get_or_404(s, Project, project_id, "project")
+        d = rep.report_data(s, project_id)
+        rid = db.uid()
+        if fmt == "html":
+            content = rep.render_html(d, kind, lang, rid).encode()
+            media, ext = "text/html", "html"
+        elif fmt == "pdf":
+            content = rep.render_pdf(d, kind, lang, rid)
+            media, ext = "application/pdf", "pdf"
+        elif fmt == "json":
+            import json as _json
+            content = _json.dumps({"report_id": rid, "kind": kind, **d}, ensure_ascii=False, indent=1).encode()
+            media, ext = "application/json", "json"
+        else:
+            import csv as _csv, io as _io
+            buf = _io.StringIO()
+            w = _csv.writer(buf)
+            w.writerow(["asset", "port", "severity", "confidence", "verification", "risk_score", "status", "title", "remediation"])
+            for v in d["findings"]:
+                w.writerow([v["asset"], v["port"] or "", v["severity"], v["confidence"], v["verification"], v["risk_score"],
+                            v["status"], v["title"], v["remediation"]])
+            content = buf.getvalue().encode()
+            media, ext = "text/csv", "csv"
+        r = rep.issue(s, st.secret, project_id, kind, fmt, lang, p.name, content, len(d["findings"]), report_id=rid)
+        svc.audit(s, p.name, "report.export", project_id, {"kind": kind, "fmt": fmt, "lang": lang, "report_id": r.id}, p.ip)
+        return Response(content, media_type=media, headers={
+            "Content-Disposition": f'attachment; filename="nexus-{kind}-{r.id}.{ext}"',
+            "X-Report-Id": r.id, "X-Report-SHA256": r.sha256, "X-Report-Signature": r.signature})
+
+    @app.get(f"{api}/projects/{{project_id}}/reports", tags=["reports"])
+    def report_list(project_id: str, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
+        get_or_404(s, Project, project_id, "project")
+        return [{"id": r.id, "kind": r.kind, "fmt": r.fmt, "lang": r.lang, "sha256": r.sha256,
+                 "findings": r.findings, "created_by": r.created_by, "created_at": r.created_at.isoformat()}
+                for r in s.scalars(select(db.ReportRow).where(db.ReportRow.project_id == project_id).order_by(db.ReportRow.created_at.desc()))]
+
+    @app.post(f"{api}/reports/verify", tags=["reports"])
+    def report_verify(body: VerifyBody, p: Principal = Depends(authenticate), s: Session = Depends(get_db)):
+        from .. import reports as rep
+        return rep.verify(s, st.secret, body.report_id, body.sha256.lower())
 
     from fastapi.responses import RedirectResponse
     from fastapi.staticfiles import StaticFiles

@@ -271,19 +271,24 @@ class AuditLog(Base):
 
 
 class ReportRow(Base):
+    """A generated report record: the file is regenerable, this row proves what was issued.
+    signature = HMAC-SHA256(server_secret, report_id + ':' + sha256(content))."""
     __tablename__ = "reports"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
     scan_id: Mapped[Optional[str]] = mapped_column(ForeignKey("scans.id"), nullable=True)
     kind: Mapped[str] = mapped_column(String(16))       # technical | executive
     fmt: Mapped[str] = mapped_column(String(8))         # json | csv | html | pdf
+    lang: Mapped[str] = mapped_column(String(4), default="ar")
     sha256: Mapped[str] = mapped_column(String(64))
     signature: Mapped[str] = mapped_column(String(128), default="")
+    findings: Mapped[int] = mapped_column(Integer, default=0)
     created_by: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
 
 
 _engines = {}
+
 
 
 def make_engine(url: str):
