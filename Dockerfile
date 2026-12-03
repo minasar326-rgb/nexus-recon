@@ -8,6 +8,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# Real tools used by the platform modules. NOT built or tested by the author (no Docker in the dev sandbox).
+RUN apt-get update && apt-get install -y --no-install-recommends nmap dnsutils openssl curl file binutils iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /srv/nexus
 
 COPY requirements.txt ./

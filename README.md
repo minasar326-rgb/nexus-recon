@@ -26,6 +26,13 @@
 | Safety | Scope gate on every target, every resolved address and every HTTP redirect. Public addresses need `--allow-public`. Link-local (cloud metadata) never scanned. No root. Active checks are opt-in. |
 | Honesty | Port-number guesses are labelled `confidence=low`; version-based findings are `verification=inferred`, directly observed facts are `observed`. Untestable TLS protocols are reported as `untestable`, not as "not supported". |
 
+## Known exposure: committed secret and database
+
+Before commit "Platform" (see git log), `.nexus_secret` and `nexus.db` were committed to this repository and remain in git history. History was deliberately not rewritten. **Treat that secret as compromised:**
+1. Delete `.nexus_secret` on every deployment (a fresh one is generated) or set a new `NEXUS_SECRET` (40+ random chars). This invalidates all tokens, API keys' signatures and report signatures.
+2. Delete any `nexus.db` that came from this repo and create users again.
+Both files are now untracked and gitignored.
+
 ## Install
 
 ```bash
@@ -133,6 +140,10 @@ pip install -r requirements-dev.txt
 python -m pytest -q            # 88 tests: unit, property-based (Hypothesis), integration against the lab
 python -m pytest --cov=nexus   # coverage
 ```
+
+## Platform (tools, privilege, modules)
+
+See [docs/platform.md](docs/platform.md): 15 modules, real tool registry, privilege model, plugins, reports and an honest tested/untested matrix.
 
 ## Docs
 [Architecture](docs/architecture.md) · [Risk model](docs/risk-model.md) · [Security & permissions](docs/security.md) · [API reference](docs/api.md) · [User guide (AR)](docs/user-guide.md) · [Deployment](docs/deployment.md) · [Hardening](docs/hardening.md)
