@@ -278,3 +278,88 @@ def test_client_builder(monkeypatch):
     import pytest as _p
     with _p.raises(SystemExit):
         cl._client()
+
+
+def test_client_results_and_export(monkeypatch, capsys, tmp_path):
+    from nexus import client as cl
+
+    class Resp:
+        def __init__(self, data, text=""):
+            self._d, self.text = data, text
+        def json(self):
+            return self._d
+
+    def fake_call(method, path, **kw):
+        if "results" in path:
+            return Resp({"assets": [{"address": "10.0.0.1", "risk_score": 42,
+                                     "services": [{"port": 80, "name": "http", "product": "nginx", "version": "1.2",
+                                                   "confidence": "high"}]}]})
+        if "vulnerabilities" in path:
+            return Resp([{"severity": "high", "asset": "10.0.0.1", "port": 80, "title": "x",
+                          "confidence": "high", "verification": "observed", "status": "open"}])
+        if "export" in path:
+            return Resp({"findings": 1}, text="asset,port\n10.0.0.1,80\n")
+        return Resp({})
+
+    monkeypatch.setattr(cl, "_call", fake_call)
+    cl.results_show(A(scan="s1", project="p1", status="open"))
+    out = capsys.readouterr().out
+    assert "10.0.0.1" in out and "nginx" in out and "SEVERITY" in out
+    cl.report_export(A(project="p1", format="csv", output=str(tmp_path / "r.csv")))
+    assert (tmp_path / "r.csv").read_text().startswith("asset,port")
+    cl.report_export(A(project="p1", format="json", output=None))
+    assert '"findings": 1' in capsys.readouterr().out
+
+
+def test_dns_active_axfr_path():
+    from nexus.engines import dns as d
+
+    async def fake(name, rtype):
+        name = name.lower()
+        if rtype == "A" and name == "corp.test":
+            return [("10.0.0.5", 300)]
+        if rtype == "NS":
+            return [("ns1.corp.test.", 300)]
+        if rtype == "A" and name == "ns1.corp.test":
+            return [("127.0.0.1", 300)]                            # nothing answers AXFR here
+        raise LookupError("NoAnswer")
+
+    r = run(d.dns_intel("corp.test", fake, None, active=True, axfr_timeout=0.3))
+    assert not any(f.rule_id == "dns.axfr.open" for f in r.findings)
+    assert run(d._try_axfr("127.0.0.1", "corp.test", 0.3)) is False
+
+
+def test_tls_probe_protocol_lab():
+    from nexus.lab import Lab
+
+    async def go():
+        async with Lab() as lab:
+            tls_ports = [p for p, info in lab.truth.items() if info.get("service") == "https"]
+            if not tls_ports:
+                return None
+            return await tls.probe_protocol("127.0.0.1", tls_ports[0], "TLSv1.2", None, 2.0)
+    r = run(go())
+    if r is not None:
+        assert r in ("supported", "not-supported", "untestable")
+
+
+def test_http_analyze_closed_port():
+    async def go():
+        return await httpeng.analyze_http("127.0.0.1", 1, tls=False)
+    rec = run(go())
+    assert "error" in rec
+
+
+def test_cli_serve_invocation(monkeypatch):
+    from nexus import cli
+    called = {}
+
+    class FakeUvicorn:
+        @staticmethod
+        def run(app, host, port, log_level):
+            called["args"] = (host, port, log_level)
+
+    import sys, types
+    monkeypatch.setitem(sys.modules, "uvicorn", FakeUvicorn)
+    rc = cli.cmd_serve(A(database=None, host="127.0.0.1", port=8123))
+    assert rc == 0 and called["args"] == ("127.0.0.1", 8123, "info")
