@@ -1,0 +1,333 @@
+import { STR } from "./i18n.js";
+
+// ---------- tiny helpers (all rendering uses textContent: scan data is untrusted) ----------
+let lang = localStorage.getItem("nx_lang") || "ar";
+const t = (k) => (STR[lang] && STR[lang][k]) || k;
+const SEV = ["critical", "high", "medium", "low", "info"];
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "value") e.value = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat(2)) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const svgn = (tag, attrs, ...kids) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  for (const c of kids) if (c != null) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+};
+const badge = (txt, cls) => h("span", { class: "badge b-" + (cls || txt) }, t(txt) === txt ? txt : t(txt));
+const sev = (s) => badge(s, s);
+const when = (s) => (s ? String(s).replace("T", " ").slice(0, 19) : "");
+
+// ---------- API ----------
+let token = sessionStorage.getItem("nx_token") || "";
+let me = null;
+async function api(method, path, body, raw) {
+  const r = await fetch("/api/v1" + path, {
+    method,
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (r.status === 401 && token && path !== "/auth/login") { logout(); throw new Error("session ended"); }
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch (_) {}
+    throw new Error(msg);
+  }
+  return raw ? r : r.json();
+}
+const GET = (p) => api("GET", p), POST = (p, b) => api("POST", p, b || {}), PATCH = (p, b) => api("PATCH", p, b), DEL = (p) => api("DELETE", p);
+
+function logout() { token = ""; sessionStorage.removeItem("nx_token"); me = null; location.hash = "#/login"; render(); }
+const can = (p) => me && me.permissions.includes(p);
+let project = localStorage.getItem("nx_project") || "";
+let projects = [];
+
+// ---------- layout ----------
+const NAV = [["dashboard", "dashboard"], ["projects", "projects"], ["scopes", "scopes"], ["assets", "assets"], ["scans", "scans"], ["newscan", "scan/new"],
+  ["vulns", "vulns"], ["topology", "topology"], ["changes", "changes"], ["reports", "reports"], ["users", "users"], ["audit", "audit"], ["settings", "settings"]];
+const root = document.getElementById("app");
+function shell(route, content) {
+  document.documentElement.lang = lang; document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  const psel = h("select", { onchange: (e) => { project = e.target.value; localStorage.setItem("nx_project", project); render(); } },
+    h("option", { value: "" }, "— " + t("project") + " —"), projects.map((p) => h("option", { value: p.id, selected: p.id === project }, p.name)));
+  const active = (r) => (r === "scan/new" ? route === r : r === "scans" ? route === "scans" || (route.startsWith("scan/") && route !== "scan/new") : route.startsWith(r));
+  return h("div", { class: "layout" },
+    h("aside", { class: "side" }, h("div", { class: "brand" }, "NEXUS Recon", h("small", {}, t("tagline"))),
+      h("nav", { class: "nav" }, NAV.map(([k, r]) => h("a", { href: "#/" + r, class: active(r) ? "on" : "" }, t(k))))),
+    h("div", { class: "main" }, h("div", { class: "warnbanner" }, t("legal")),
+      h("div", { class: "top" }, psel, h("span", { class: "sp" }), h("span", { class: "chip" }, me ? me.username + " · " + me.roles.join(",") : ""),
+        h("button", { class: "lang", onclick: () => { lang = lang === "ar" ? "en" : "ar"; localStorage.setItem("nx_lang", lang); render(); } }, t("lang")),
+        h("button", { class: "alt", onclick: async () => { try { await POST("/auth/logout"); } catch (_) {} logout(); } }, t("logout"))),
+      h("div", { class: "page", id: "page" }, content)));
+}
+const head = (title, sub) => [h("h1", {}, title), sub ? h("div", { class: "sub" }, sub) : null];
+const err = (e) => h("div", { class: "err" }, t("error") + ": " + (e.message || e));
+function table(cols, rows, onclick) {
+  if (!rows.length) return h("div", { class: "sub" }, t("none"));
+  return h("table", {}, h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c.label)))),
+    h("tbody", {}, rows.map((r) => h("tr", { class: onclick ? "click" : "", onclick: onclick ? () => onclick(r) : null }, cols.map((c) => h("td", {}, c.cell ? c.cell(r) : r[c.key] ?? ""))))));
+}
+const needProject = () => h("div", { class: "warn" }, t("noproject"));
+function saveBlob(name, blob) {
+  const a = h("a", { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove();
+}
+const mono = (txt) => h("code", {}, txt);
+function riskbar(n) {
+  const i = h("i", {}); i.style.width = n + "%"; i.style.background = n >= 70 ? "var(--critical)" : n >= 40 ? "var(--medium)" : "var(--low)";
+  return h("div", { class: "row" }, h("div", { class: "bar riskw" }, i), n);
+}
+
+// ---------- pages ----------
+const pages = {};
+const vulnCols = () => [{ label: t("severity"), cell: (r) => sev(r.severity) }, { label: t("asset"), cell: (r) => r.asset + (r.port ? ":" + r.port : "") }, { label: t("title"), key: "title" },
+  { label: t("confidence"), key: "confidence" }, { label: t("verification"), cell: (r) => t(r.verification) }, { label: t("risk"), key: "risk_score" }, { label: t("status"), cell: (r) => badge(r.status, r.status) }];
+const scanCols = () => [{ label: "ID", cell: (r) => mono(r.id.slice(0, 8)) }, { label: t("targets"), cell: (r) => r.targets.join(", ") }, { label: t("policy"), key: "policy" },
+  { label: t("status"), cell: (r) => badge(r.status, r.status) }, { label: t("at"), cell: (r) => when(r.created_at) }, { label: t("findings"), cell: (r) => r.summary.findings ?? "" }];
+
+pages.login = async () => {
+  const box = h("div", { class: "card login" }); const msg = h("div", {});
+  const u = h("input", { id: "u", autocomplete: "username" }), p = h("input", { id: "p", type: "password", autocomplete: "current-password" }), o = h("input", { id: "o", inputmode: "numeric" });
+  const go = async () => {
+    try {
+      const r = await api("POST", "/auth/login", { username: u.value, password: p.value, totp: o.value || null });
+      token = r.access_token; sessionStorage.setItem("nx_token", token); location.hash = "#/dashboard"; render();
+    } catch (e) { msg.replaceChildren(err(e)); }
+  };
+  [u, p, o].forEach((i) => i.addEventListener("keydown", (e) => e.key === "Enter" && go()));
+  box.append(h("h1", {}, "NEXUS Recon"), h("div", { class: "sub" }, t("tagline")), msg, h("label", {}, t("username")), u, h("label", {}, t("password")), p,
+    h("label", {}, t("totp")), o, h("p", { class: "row" }, h("button", { onclick: go }, t("login")),
+      h("button", { class: "lang", onclick: () => { lang = lang === "ar" ? "en" : "ar"; localStorage.setItem("nx_lang", lang); render(); } }, t("lang"))),
+    h("div", { class: "sub" }, t("legal")));
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  return box;
+};
+
+pages.dashboard = async () => {
+  if (!project) return [head(t("dashboard")), needProject()];
+  const d = await GET(`/projects/${project}/dashboard`); const max = Math.max(1, ...Object.values(d.severity));
+  return [head(t("dashboard")),
+    h("div", { class: "grid g4" }, [[t("totalassets"), d.assets_total], [t("activeassets"), d.assets_active], [t("gone2"), d.assets_disappeared], [t("openfindings"), d.open_findings]]
+      .map(([l, n]) => h("div", { class: "card" }, h("div", { class: "stat" }, n, h("small", {}, l))))),
+    h("div", { class: "grid g2" },
+      h("div", { class: "card" }, h("h2", {}, t("severity")), SEV.map((s) => h("div", { class: "sevrow" }, h("span", { class: "lab" }, sev(s)),
+        h("div", { class: "bar" }, (() => { const i = h("i", {}); i.style.width = (d.severity[s] / max) * 100 + "%"; i.style.background = `var(--${s})`; return i; })()), h("span", { class: "n" }, d.severity[s])))),
+      h("div", { class: "card" }, h("h2", {}, t("topassets")), table([{ label: t("address"), key: "address" }, { label: t("risk"), cell: (r) => riskbar(r.risk_score) }], d.top_assets, (r) => (location.hash = "#/asset/" + r.id)))),
+    h("div", { class: "card" }, h("h2", {}, t("newest")), table(vulnCols(), d.newest_findings, (r) => (location.hash = "#/vuln/" + r.id))),
+    h("div", { class: "card" }, h("h2", {}, t("recent")), table(scanCols(), d.recent_scans, (r) => (location.hash = "#/scan/" + r.id)))];
+};
+
+pages.projects = async () => {
+  const list = await GET("/projects"); projects = list;
+  const n = h("input", { id: "pn" }), d = h("input", { id: "pd" }), m = h("div", {});
+  return [head(t("projects")), h("div", { class: "card" }, table([{ label: t("name"), key: "name" }, { label: t("description"), key: "description" }, { label: t("tenant"), key: "tenant" }],
+    list, (r) => { project = r.id; localStorage.setItem("nx_project", project); location.hash = "#/dashboard"; })),
+  can("scan.run") ? h("div", { class: "card" }, h("h2", {}, t("create")), m, h("label", {}, t("name")), n, h("label", {}, t("description")), d,
+    h("p", {}, h("button", { onclick: async () => { try { const p = await POST("/projects", { name: n.value, description: d.value }); project = p.id; localStorage.setItem("nx_project", project); render(); } catch (e) { m.replaceChildren(err(e)); } } }, t("create")))) : null];
+};
+
+pages.scopes = async () => {
+  if (!project) return [head(t("scopes")), needProject()];
+  const list = await GET(`/projects/${project}/scopes`); const m = h("div", {});
+  const inc = h("textarea", { id: "inc" }), exc = h("textarea", { id: "exc" }), nm = h("input", { id: "sn" }), ap = h("input", { type: "checkbox", id: "ap" }), jus = h("input", { id: "jus" });
+  const act = (path) => async () => { try { await POST(path); render(); } catch (e) { m.replaceChildren(err(e)); } };
+  const lines = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
+  return [head(t("scopes"), t("legal")), m, h("div", { class: "card" }, table([{ label: t("name"), key: "name" }, { label: t("include"), cell: (r) => r.include.join(", ") }, { label: t("exclude"), cell: (r) => r.exclude.join(", ") },
+    { label: t("status"), cell: (r) => badge(r.status, r.status) }, { label: "", cell: (r) => h("span", { class: "row" },
+      can("scope.approve") && r.status === "pending" ? h("button", { onclick: act(`/scopes/${r.id}/approve`) }, t("approve")) : null,
+      can("scope.approve") && r.status === "approved" ? h("button", { class: "danger", onclick: act(`/scopes/${r.id}/revoke`) }, t("revoke")) : null) }], list)),
+  can("scan.run") ? h("div", { class: "card" }, h("h2", {}, t("propose")), h("label", {}, t("name")), nm, h("label", {}, t("include")), inc, h("label", {}, t("exclude")), exc,
+    h("label", {}, t("justification")), jus, h("label", {}, ap, " " + t("allowpublic")),
+    h("p", {}, h("button", { onclick: async () => { try { await POST(`/projects/${project}/scopes`, { name: nm.value, include: lines(inc.value), exclude: lines(exc.value), allow_public: ap.checked, justification: jus.value }); render(); } catch (e) { m.replaceChildren(err(e)); } } }, t("propose")))) : null];
+};
+
+pages.assets = async () => {
+  if (!project) return [head(t("assets")), needProject()];
+  const list = await GET(`/projects/${project}/assets`);
+  return [head(t("assets")), h("div", { class: "card" }, table([{ label: t("address"), key: "address" }, { label: t("hostnames"), cell: (r) => r.hostnames.join(", ") }, { label: t("vendor"), key: "vendor" },
+    { label: t("status"), cell: (r) => badge(r.status === "active" ? "ok" : "stopped", r.status) }, { label: t("risk"), cell: (r) => riskbar(r.risk_score) }, { label: t("openfindings"), key: "open_findings" }, { label: t("lastseen"), cell: (r) => when(r.last_seen) }],
+    list, (r) => (location.hash = "#/asset/" + r.id)))];
+};
+
+pages.asset = async (id) => {
+  const [a, hist] = await Promise.all([GET(`/assets/${id}`), GET(`/assets/${id}/history`)]);
+  return [head(a.address, a.hostnames.join(", ")), h("div", { class: "grid g4" }, [[t("risk"), a.risk_score], [t("services"), a.services.length], [t("findings"), a.findings.filter((f) => f.status === "open").length]]
+    .map(([l, n]) => h("div", { class: "card" }, h("div", { class: "stat" }, n, h("small", {}, l))))),
+  h("div", { class: "card" }, h("dl", { class: "kv" }, h("dt", {}, "MAC"), h("dd", {}, a.mac || "-"), h("dt", {}, t("vendor")), h("dd", {}, a.vendor || "-"), h("dt", {}, t("firstseen")), h("dd", {}, when(a.first_seen)), h("dt", {}, t("lastseen")), h("dd", {}, when(a.last_seen)))),
+  h("div", { class: "card" }, h("h2", {}, t("services")), table([{ label: t("port"), key: "port" }, { label: t("service"), cell: (r) => r.name + (r.tls ? " (TLS)" : "") }, { label: t("product"), cell: (r) => (r.product + " " + r.version).trim() }, { label: t("confidence"), key: "confidence" }, { label: t("method"), key: "method" }], a.services)),
+  a.certificates.length ? h("div", { class: "card" }, h("h2", {}, t("certs")), table([{ label: t("port"), key: "port" }, { label: "Subject", key: "subject" }, { label: "Issuer", key: "issuer" }, { label: "Expires", cell: (r) => when(r.not_after) + " (" + r.days_left + "d)" },
+    { label: "TLS", cell: (r) => Object.entries(r.protocols).map(([k, v]) => k + ":" + v).join(" ") }], a.certificates)) : null,
+  h("div", { class: "card" }, h("h2", {}, t("findings")), table(vulnCols(), a.findings, (r) => (location.hash = "#/vuln/" + r.id))),
+  h("div", { class: "card" }, h("h2", {}, t("history")), table([{ label: t("at"), cell: (r) => when(r.at) }, { label: "Scan", cell: (r) => mono(r.scan_id.slice(0, 8)) }, { label: t("ports"), cell: (r) => r.open_ports.join(", ") }], hist))];
+};
+
+pages.scans = async () => {
+  if (!project) return [head(t("scans")), needProject()];
+  const list = await GET(`/scans?project_id=${project}`);
+  return [head(t("scans")), can("scan.run") ? h("p", {}, h("a", { class: "btn", href: "#/scan/new" }, t("newscan"))) : null, h("div", { class: "card" }, table(scanCols(), list, (r) => (location.hash = "#/scan/" + r.id)))];
+};
+
+pages["scan/new"] = async () => {
+  if (!project) return [head(t("newscan")), needProject()];
+  const scopes = (await GET(`/projects/${project}/scopes`)).filter((s) => s.status === "approved"); const m = h("div", {});
+  const sc = h("select", { id: "sc" }, scopes.map((s) => h("option", { value: s.id }, s.name + " [" + s.include.join(", ") + "]")));
+  const tg = h("input", { id: "tg", placeholder: "192.168.1.0/24 lab.example.com" }), pol = h("select", { id: "pol" }, ["quick", "standard", "full", "stealth"].map((x) => h("option", { value: x, selected: x === "standard" }, x)));
+  const pt = h("input", { id: "pt", placeholder: "22,80,8000-8100" }), ac = h("input", { type: "checkbox", id: "ac" }), cf = h("input", { type: "checkbox", id: "cf" });
+  return [head(t("newscan"), t("legal")), scopes.length ? null : h("div", { class: "warn" }, t("scopes") + ": " + t("none")), m, h("div", { class: "card" },
+    h("label", {}, t("scope")), sc, h("label", {}, t("targets")), tg, h("label", {}, t("policy")), pol, h("label", {}, t("ports")), pt,
+    h("label", {}, ac, " " + t("active")), h("label", {}, cf, " " + t("confirm")),
+    h("p", {}, h("button", { onclick: async () => {
+      if (!cf.checked) return m.replaceChildren(err(t("confirm")));
+      try { const s = await POST("/scans", { project_id: project, scope_id: sc.value, targets: tg.value.split(/[\s,]+/).filter(Boolean), policy: pol.value, ports: pt.value || null, active: ac.checked }); location.hash = "#/scan/" + s.id; }
+      catch (e) { m.replaceChildren(err(e)); } } }, t("start"))))];
+};
+
+let poll = null;
+pages.scan = async (id) => {
+  const s = await GET(`/scans/${id}`);
+  const body = [head("Scan " + id.slice(0, 8), s.targets.join(", ")),
+    h("div", { class: "card" }, h("dl", { class: "kv" }, h("dt", {}, t("status")), h("dd", {}, badge(s.status, s.status)), h("dt", {}, t("policy")), h("dd", {}, s.policy),
+      h("dt", {}, t("progress")), h("dd", {}, s.progress.hosts ? `${s.progress.done || 0}/${s.progress.alive || 0} alive of ${s.progress.hosts}` : "-"), h("dt", {}, t("digest")), h("dd", {}, mono(s.digest || "-")),
+      s.error ? [h("dt", {}, t("error")), h("dd", {}, s.error)] : null,
+      h("dt", {}, t("findings")), h("dd", {}, SEV.map((x) => (s.summary.findings_by_severity ? h("span", {}, sev(x), " " + s.summary.findings_by_severity[x] + "  ") : null)))),
+      can("scan.run") && ["queued", "running"].includes(s.status) ? h("button", { class: "danger", onclick: async () => { await POST(`/scans/${id}/stop`); } }, t("stop")) : null),
+    h("div", { class: "card" }, h("h2", {}, t("jobs")), table([{ label: t("address"), key: "address" }, { label: t("status"), key: "status" }, { label: "", key: "detail" }], s.jobs))];
+  if (s.status === "completed") {
+    const r = await GET(`/scans/${id}/results`);
+    body.push(...r.assets.map((a) => h("div", { class: "card" }, h("h2", {}, h("a", { href: "#/asset/" + a.id }, a.address), " ", riskbar(a.risk_score)),
+      table([{ label: t("port"), key: "port" }, { label: t("service"), cell: (x) => x.name + (x.tls ? " (TLS)" : "") }, { label: t("product"), cell: (x) => (x.product + " " + x.version).trim() }, { label: t("confidence"), key: "confidence" }], a.services))));
+  }
+  clearTimeout(poll);
+  if (["queued", "running"].includes(s.status)) poll = setTimeout(() => location.hash === "#/scan/" + id && render(), 1500);
+  return body;
+};
+
+pages.vulns = async () => {
+  if (!project) return [head(t("vulns")), needProject()];
+  const q = new URLSearchParams(location.hash.split("?")[1] || ""); const st = q.get("status") || "open", sv = q.get("severity") || "";
+  const list = await GET(`/projects/${project}/vulnerabilities?status=${st}` + (sv ? `&severity=${sv}` : ""));
+  const go = (k, v) => { if (v) q.set(k, v); else q.delete(k); location.hash = "#/vulns?" + q.toString(); };
+  return [head(t("vulns")), h("div", { class: "row card" },
+    h("select", { onchange: (e) => go("status", e.target.value) }, ["open", "resolved", "false_positive", "accepted", "all"].map((x) => h("option", { value: x, selected: x === st }, t(x)))),
+    h("select", { onchange: (e) => go("severity", e.target.value) }, h("option", { value: "" }, t("all")), SEV.map((x) => h("option", { value: x, selected: x === sv }, t(x)))), h("span", { class: "chip" }, list.length)),
+  h("div", { class: "card" }, table(vulnCols(), list, (r) => (location.hash = "#/vuln/" + r.id)))];
+};
+
+pages.vuln = async (id) => {
+  const v = await GET(`/vulnerabilities/${id}`); const m = h("div", {}); const note = h("input", { value: v.review_note });
+  const set = (status) => async () => { try { await PATCH(`/vulnerabilities/${id}`, { status, note: note.value }); render(); } catch (e) { m.replaceChildren(err(e)); } };
+  return [head(v.title, v.asset + (v.port ? ":" + v.port : "")), m, h("div", { class: "card" }, h("div", { class: "row" }, sev(v.severity), badge(v.status, v.status), h("span", { class: "chip" }, t("confidence") + ": " + v.confidence),
+    h("span", { class: "chip" }, t(v.verification)), h("span", { class: "chip" }, t("risk") + ": " + v.risk_score), h("span", { class: "chip" }, v.rule_id)), h("p", {}, v.description),
+    h("h2", {}, t("remediation")), h("p", {}, v.remediation), v.retest ? [h("h2", {}, t("retest")), h("pre", {}, v.retest)] : null,
+    v.refs.length ? [h("h2", {}, t("refs")), h("ul", {}, v.refs.map((r) => h("li", {}, /^https?:\/\//.test(r) ? h("a", { href: r, rel: "noopener noreferrer", target: "_blank" }, r) : r)))] : null),
+  h("div", { class: "card" }, h("h2", {}, t("evidence")), v.evidence.length ? v.evidence.map((e) => h("div", {}, h("div", { class: "sub" }, `${e.kind} · ${e.source} · ${when(e.collected_at)} · scan ${e.scan_id.slice(0, 8)}`), h("pre", {}, e.data))) : t("none")),
+  can("findings.review") ? h("div", { class: "card" }, h("h2", {}, t("review")), h("label", {}, t("note")), note,
+    h("p", { class: "row" }, ["open", "false_positive", "accepted"].map((x) => h("button", { class: x === v.status ? "" : "alt", onclick: set(x) }, t(x))))) : null];
+};
+
+pages.topology = async () => {
+  if (!project) return [head(t("topology")), needProject()];
+  const g = await GET(`/projects/${project}/graph`);
+  const cols = { domain: 0, asset: 1, service: 2, certificate: 3, finding: 3 }; const W = 980, colW = 235, rowH = 30;
+  const byCol = {}; g.nodes.forEach((n) => (byCol[cols[n.type]] = byCol[cols[n.type]] || []).push(n));
+  const pos = {}; let H = 120;
+  Object.entries(byCol).forEach(([c, ns]) => { ns.sort((a, b) => a.type.localeCompare(b.type) || a.label.localeCompare(b.label)); ns.forEach((n, i) => (pos[n.id] = { x: 30 + c * colW, y: 30 + i * rowH })); H = Math.max(H, 60 + ns.length * rowH); });
+  const colr = { domain: "#7a5af8", asset: "#2455e6", service: "#0e9384", certificate: "#d99100", finding: "#b42318" };
+  const svg = svgn("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", height: H, direction: "ltr" });
+  g.edges.forEach((e) => { const a = pos[e.from], b = pos[e.to]; if (a && b) svg.append(svgn("line", { x1: a.x + 150, y1: a.y, x2: b.x, y2: b.y, class: "e" })); });
+  g.nodes.forEach((n) => { const p = pos[n.id]; svg.append(svgn("circle", { cx: p.x + 6, cy: p.y, r: 6, fill: colr[n.type] }), svgn("text", { x: p.x + 18, y: p.y + 4, "text-anchor": "start", style: "direction:ltr" }, (n.label || "").slice(0, 26) + (n.detail ? " " + n.detail.slice(0, 14) : ""))); });
+  return [head(t("topology"), t("legendtxt")), h("div", { class: "card legend" }, Object.entries(colr).map(([k, c]) => { const s = h("span", {}, "● " + t(k === "asset" ? "asset_" : k === "service" ? "service_" : k)); s.style.color = c; return s; })), h("div", { class: "card svgbox" }, g.nodes.length ? svg : t("none"))];
+};
+
+pages.changes = async () => {
+  if (!project) return [head(t("changes")), needProject()];
+  const c = await GET(`/projects/${project}/changes`);
+  if (!c.available) return [head(t("changes")), h("div", { class: "warn" }, t("needtwo"))];
+  const d = c.diff;
+  const list = (title, arr) => h("div", { class: "card" }, h("h2", {}, title + " (" + arr.length + ")"), arr.length ? h("ul", {}, arr.map((x) => h("li", {}, typeof x === "string" ? x : `${x.severity ? x.severity + " · " : ""}${x.asset || ""}${x.port ? ":" + x.port : ""} ${x.title || ""}`))) : t("none"));
+  return [head(t("changes"), `${c.old.slice(0, 8)} → ${c.new.slice(0, 8)}`), h("div", { class: "grid g2" }, list(t("newassets"), d.new_assets), list(t("gone"), d.disappeared_assets),
+    list(t("newf"), d.new_findings), list(t("resf"), d.resolved_findings)),
+  h("div", { class: "card" }, h("h2", {}, t("opened") + " / " + t("closed")), table([{ label: t("address"), key: "a" }, { label: t("opened"), key: "o" }, { label: t("closed"), key: "c" }],
+    Object.entries(d.assets).map(([a, v]) => ({ a, o: v.opened.join(", "), c: v.closed.join(", ") })))),
+  list(t("certchg"), d.changed_certificates.map((x) => `${x.asset}:${x.port} ${x.old} → ${x.new}`))];
+};
+
+pages.reports = async () => {
+  if (!project) return [head(t("reports")), needProject()];
+  const m = h("div", {});
+  const dl = (fmt, ext) => async () => {
+    try { const r = await api("GET", `/projects/${project}/export?fmt=${fmt}`, null, true); saveBlob(`nexus-${project.slice(0, 8)}.${ext}`, await r.blob()); }
+    catch (e) { m.replaceChildren(err(e)); }
+  };
+  const dlrep = (kind, fmt) => async () => {
+    try { const r = await api("GET", `/projects/${project}/report?kind=${kind}&fmt=${fmt}`, null, true); saveBlob(`nexus-${kind}.${fmt}`, await r.blob()); }
+    catch (e) { m.replaceChildren(err(e)); }
+  };
+  return [head(t("reports")), m, h("div", { class: "card row" }, h("button", { onclick: dl("json", "json") }, t("exportjson")), h("button", { onclick: dl("csv", "csv") }, t("exportcsv")),
+    h("button", { onclick: dlrep("technical", "html") }, "HTML (technical)"), h("button", { onclick: dlrep("executive", "html") }, "HTML (executive)"),
+    h("button", { onclick: dlrep("technical", "pdf") }, "PDF (technical)"), h("button", { onclick: dlrep("executive", "pdf") }, "PDF (executive)"))];
+};
+
+pages.users = async () => {
+  if (!can("users.manage")) return [head(t("users")), h("div", { class: "warn" }, t("denied"))];
+  const list = await GET("/users"); const m = h("div", {});
+  const un = h("input", { id: "nu" }), pw = h("input", { type: "password", id: "npw" }), rl = h("select", { id: "nr" }, ["viewer", "analyst", "auditor", "admin"].map((x) => h("option", { value: x }, x)));
+  const act = (fn) => async () => { try { await fn(); render(); } catch (e) { m.replaceChildren(err(e)); } };
+  return [head(t("users")), m, h("div", { class: "card" }, table([{ label: t("username"), key: "username" }, { label: t("role"), cell: (r) => r.roles.join(",") }, { label: t("active_"), cell: (r) => (r.active ? "✓" : "✗") },
+    { label: t("mfa"), cell: (r) => (r.mfa_enabled ? "✓" : "-") }, { label: t("lastseen"), cell: (r) => when(r.last_login_at) }, { label: "", cell: (r) => h("span", { class: "row" },
+      r.locked ? h("button", { onclick: act(() => POST(`/users/${r.id}/unlock`)) }, t("unlock")) : null,
+      h("button", { class: "alt", onclick: act(() => PATCH(`/users/${r.id}`, { active: !r.active })) }, r.active ? t("disable") : t("enable"))) }], list)),
+  h("div", { class: "card" }, h("h2", {}, t("create")), h("label", {}, t("username")), un, h("label", {}, t("password")), pw, h("label", {}, t("role")), rl,
+    h("p", {}, h("button", { onclick: act(() => POST("/users", { username: un.value, password: pw.value, role: rl.value })) }, t("create"))))];
+};
+
+pages.audit = async () => {
+  if (!can("audit.view")) return [head(t("audit")), h("div", { class: "warn" }, t("denied"))];
+  const list = await GET("/audit?limit=200"); const v = h("div", {});
+  return [head(t("audit")), h("p", {}, h("button", { onclick: async () => { const r = await GET("/audit/verify"); v.replaceChildren(h("div", { class: r.valid ? "okmsg" : "err" }, (r.valid ? t("chainok") : t("chainbad")) + ` (${r.checked})`)); } }, t("verify"))), v,
+    h("div", { class: "card" }, table([{ label: "#", key: "seq" }, { label: t("at"), cell: (r) => when(r.at) }, { label: t("actor"), key: "actor" }, { label: t("action"), key: "action" }, { label: t("target"), key: "target" },
+      { label: t("outcome"), cell: (r) => badge(r.outcome === "ok" ? "ok" : "failed", r.outcome) }, { label: "IP", key: "ip" }], list))];
+};
+
+pages.settings = async () => {
+  const keys = await GET("/api-keys"); const m = h("div", {}); const shown = h("div", {});
+  const cur = h("input", { type: "password", id: "cur" }), np = h("input", { type: "password", id: "np" }), kn = h("input", { id: "kn" }), code = h("input", { id: "mc" }), sec = h("div", {});
+  const ok = (msg) => m.replaceChildren(h("div", { class: "okmsg" }, msg));
+  return [head(t("settings"), me.username + " · " + me.roles.join(",")), m,
+    h("div", { class: "card" }, h("h2", {}, t("mfa") + ": " + (me.mfa_enabled ? "✓" : "-")), h("button", { onclick: async () => { try { const r = await POST("/auth/mfa/enroll"); sec.replaceChildren(h("p", {}, t("scansecret")), h("pre", {}, r.secret), h("pre", {}, r.otpauth_uri)); } catch (e) { m.replaceChildren(err(e)); } } }, t("enroll")), sec,
+      h("label", {}, t("code")), code, h("p", {}, h("button", { onclick: async () => { try { await POST("/auth/mfa/confirm", { code: code.value }); me.mfa_enabled = true; ok("MFA ✓"); } catch (e) { m.replaceChildren(err(e)); } } }, t("save")))),
+    h("div", { class: "card" }, h("h2", {}, t("apikeys")), shown, table([{ label: t("name"), key: "name" }, { label: "Prefix", key: "prefix" }, { label: t("status"), cell: (r) => (r.revoked ? "revoked" : "active") }, { label: "", cell: (r) => h("span", { class: "row" },
+      h("button", { class: "alt", onclick: async () => { const x = await POST(`/api-keys/${r.id}/rotate`); shown.replaceChildren(h("div", { class: "warn" }, t("keyshown")), h("pre", {}, x.key)); } }, t("rotate")),
+      h("button", { class: "danger", onclick: async () => { await DEL(`/api-keys/${r.id}`); render(); } }, t("revoke"))) }], keys),
+      h("label", {}, t("name")), kn, h("p", {}, h("button", { onclick: async () => { try { const x = await POST("/api-keys", { name: kn.value || "key" }); shown.replaceChildren(h("div", { class: "warn" }, t("keyshown")), h("pre", {}, x.key)); } catch (e) { m.replaceChildren(err(e)); } } }, t("create")))),
+    h("div", { class: "card" }, h("h2", {}, t("changepw")), h("label", {}, t("current")), cur, h("label", {}, t("newpw")), np,
+      h("p", {}, h("button", { onclick: async () => { try { await POST("/auth/password", { current: cur.value, new: np.value }); logout(); } catch (e) { m.replaceChildren(err(e)); } } }, t("save"))))];
+};
+
+// ---------- router ----------
+async function render() {
+  const hash = (location.hash || "#/dashboard").slice(2); const [path] = hash.split("?");
+  if (!token) { root.replaceChildren(await pages.login()); return; }
+  try {
+    if (!me) me = await GET("/auth/me");
+    try { projects = await GET("/projects"); } catch (_) { projects = []; }
+    if (!project && projects.length) { project = projects[0].id; localStorage.setItem("nx_project", project); }
+    let key = path, arg = null;
+    if (path.startsWith("asset/")) { key = "asset"; arg = path.slice(6); } else if (path === "scan/new") key = "scan/new";
+    else if (path.startsWith("scan/")) { key = "scan"; arg = path.slice(5); } else if (path.startsWith("vuln/")) { key = "vuln"; arg = path.slice(5); }
+    const fn = pages[key] || pages.dashboard;
+    const content = await fn(arg);
+    root.replaceChildren(shell(path, content));
+  } catch (e) {
+    if (token) root.replaceChildren(shell(path, err(e)));
+  }
+}
+window.addEventListener("hashchange", render);
+render();

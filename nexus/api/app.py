@@ -135,7 +135,11 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
         resp.headers.setdefault("Cache-Control", "no-store")
-        if not request.url.path.startswith(("/docs", "/redoc", "/openapi")):
+        if request.url.path.startswith("/app"):
+            resp.headers["Content-Security-Policy"] = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                                                       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            resp.headers["Cache-Control"] = "no-cache"
+        elif not request.url.path.startswith(("/docs", "/redoc", "/openapi")):
             resp.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
         return resp
 
@@ -640,6 +644,66 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
         svc.audit(s, p.name, "finding.review", v.id, {"from": old, "to": body.status, "rule": v.rule_id}, p.ip)
         return _vuln_brief(v)
 
+    # ------------------------------------------------------------ dashboard & graph
+    @app.get(f"{api}/projects/{{project_id}}/dashboard", tags=["assets"])
+    def dashboard(project_id: str, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
+        get_or_404(s, Project, project_id, "project")
+        sev = {k: 0 for k in reversed(list(SEVERITY_RANK))}
+        for sv, n in s.execute(select(Vulnerability.severity, func.count()).where(
+                Vulnerability.project_id == project_id, Vulnerability.status == "open").group_by(Vulnerability.severity)):
+            sev[sv] = n
+        assets = list(s.scalars(select(Asset).where(Asset.project_id == project_id)))
+        recent = s.scalars(select(Scan).where(Scan.project_id == project_id).order_by(Scan.created_at.desc()).limit(8))
+        newest = s.scalars(select(Vulnerability).where(Vulnerability.project_id == project_id, Vulnerability.status == "open")
+                           .order_by(Vulnerability.first_seen.desc()).limit(8))
+        return {"severity": sev, "assets_total": len(assets), "assets_active": sum(a.status == "active" for a in assets),
+                "assets_disappeared": sum(a.status == "disappeared" for a in assets),
+                "open_findings": sum(sev.values()),
+                "top_assets": [{"id": a.id, "address": a.address, "risk_score": a.risk_score} for a in sorted(assets, key=lambda a: -a.risk_score)[:8]],
+                "recent_scans": [scan_out(x) for x in recent], "newest_findings": [_vuln_brief(v) for v in newest]}
+
+    @app.get(f"{api}/projects/{{project_id}}/graph", tags=["assets"])
+    def graph(project_id: str, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
+        """Asset relationship graph from the latest scan of each asset: asset -> service -> certificate / finding."""
+        nodes, edges = [], []
+        for a in s.scalars(select(Asset).where(Asset.project_id == project_id, Asset.status == "active").order_by(Asset.address)):
+            last = s.scalars(select(ScanResultRow.scan_id).where(ScanResultRow.asset_id == a.id).order_by(ScanResultRow.created_at.desc()).limit(1)).first()
+            nodes.append({"id": a.id, "type": "asset", "label": a.address, "risk": a.risk_score})
+            for h in a.hostnames:
+                nid = "dom:" + h
+                nodes.append({"id": nid, "type": "domain", "label": h})
+                edges.append({"from": nid, "to": a.id, "type": "resolves_to"})
+            if not last:
+                continue
+            for sv in s.scalars(select(ServiceRow).where(ServiceRow.asset_id == a.id, ServiceRow.scan_id == last)):
+                sid = f"{a.id}:{sv.port}"
+                nodes.append({"id": sid, "type": "service", "label": f"{sv.name}/{sv.port}", "detail": f"{sv.product} {sv.version}".strip()})
+                edges.append({"from": a.id, "to": sid, "type": "runs"})
+            for c in s.scalars(select(CertificateRow).where(CertificateRow.asset_id == a.id, CertificateRow.scan_id == last)):
+                cid = "cert:" + c.sha256[:16]
+                nodes.append({"id": cid, "type": "certificate", "label": c.data.get("subject", "cert"), "detail": c.data.get("not_after", "")})
+                edges.append({"from": f"{a.id}:{c.port}", "to": cid, "type": "presents"})
+            for v in s.scalars(select(Vulnerability).where(Vulnerability.asset_id == a.id, Vulnerability.status == "open",
+                                                           Vulnerability.severity.in_(["critical", "high"]))):
+                nodes.append({"id": v.id, "type": "finding", "label": v.title, "severity": v.severity})
+                edges.append({"from": f"{a.id}:{v.port}" if v.port else a.id, "to": v.id, "type": "has_finding"})
+        seen, uniq = set(), []
+        for n in nodes:
+            if n["id"] not in seen:
+                seen.add(n["id"])
+                uniq.append(n)
+        return {"nodes": uniq, "edges": edges}
+
+    @app.get(f"{api}/projects/{{project_id}}/changes", tags=["assets"])
+    def changes(project_id: str, p: Principal = Depends(require("results.view")), s: Session = Depends(get_db)):
+        """Attack-surface change monitor: diff of the two most recent completed scans."""
+        scans = list(s.scalars(select(Scan).where(Scan.project_id == project_id, Scan.status == "completed")
+                               .order_by(Scan.created_at.desc()).limit(2)))
+        if len(scans) < 2:
+            return {"available": False, "reason": "need at least two completed scans", "scans": [scan_out(x) for x in scans]}
+        d = diff_scans(_scan_dict(s, scans[1].id), _scan_dict(s, scans[0].id))
+        return {"available": True, "old": scans[1].id, "new": scans[0].id, "diff": d}
+
     # ------------------------------------------------------------ audit
     @app.get(f"{api}/audit", tags=["audit"])
     def audit_log(limit: int = 100, action: Optional[str] = None, p: Principal = Depends(require("audit.view")), s: Session = Depends(get_db)):
@@ -674,6 +738,29 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
             w.writerow([v["asset"], v["port"] or "", v["severity"], v["confidence"], v["verification"], v["risk_score"], v["status"],
                         v["rule_id"], v["title"], v["remediation"]])
         return PlainTextResponse(buf.getvalue(), media_type="text/csv")
+
+    from fastapi.responses import RedirectResponse
+    from fastapi.staticfiles import StaticFiles
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    class SPAStaticFiles(StaticFiles):
+        """Static files with SPA fallback: unknown paths under /app serve index.html."""
+
+        async def get_response(self, path, scope):
+            try:
+                return await super().get_response(path, scope)
+            except StarletteHTTPException as exc:
+                if exc.status_code == 404:
+                    return await super().get_response("index.html", scope)
+                raise
+
+    web = Path(__file__).resolve().parent.parent / "web"
+    if web.is_dir():
+        app.mount("/app", SPAStaticFiles(directory=str(web), html=True), name="dashboard")
+
+        @app.get("/", include_in_schema=False)
+        def root():
+            return RedirectResponse("/app/")
 
     return app
 
