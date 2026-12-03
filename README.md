@@ -11,9 +11,11 @@
 | Stage | Content | State |
 |---|---|---|
 | 1 | Recon engine + CLI | done |
-| 2 | Storage + REST API (SQLite/PostgreSQL, auth, MFA, RBAC, API keys, hash-chained audit) | done, 88 tests total |
-| 3 | Web dashboard (Arabic RTL / English) | planned |
-| 4 | PDF/HTML reports, Docker, hardening, full docs | planned |
+| 2 | Storage + REST API (SQLite/PostgreSQL, auth, MFA, RBAC, API keys, hash-chained audit) | done |
+| 3 | Web dashboard (Arabic RTL default / English toggle, 16 pages, SVG topology) | done |
+| 4 | Signed reports (HTML/PDF/JSON/CSV, technical + executive, ar/en), Docker, hardening, full docs | done |
+
+**127 tests, 90% coverage**, including property-based tests (hypothesis) and a full lab end-to-end. See `docs/` for the API reference, Arabic user guide, deployment and hardening.
 
 ## Engineering goals and how they are measured
 
@@ -133,7 +135,7 @@ python -m pytest --cov=nexus   # coverage
 ```
 
 ## Docs
-[Architecture](docs/architecture.md) · [Risk model](docs/risk-model.md) · [Security & permissions](docs/security.md)
+[Architecture](docs/architecture.md) · [Risk model](docs/risk-model.md) · [Security & permissions](docs/security.md) · [API reference](docs/api.md) · [User guide (AR)](docs/user-guide.md) · [Deployment](docs/deployment.md) · [Hardening](docs/hardening.md)
 
 ## License
 MIT

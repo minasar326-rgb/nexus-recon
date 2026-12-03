@@ -4,3 +4,6 @@ cryptography>=42
 fastapi>=0.110
 uvicorn>=0.29
 sqlalchemy>=2.0
+reportlab>=4.0
+arabic-reshaper>=3.0
+python-bidi>=0.4.2

@@ -1,0 +1,44 @@
+# NEXUS Recon deployment. The app works standalone with SQLite (default);
+# the postgres service is optional and only used when NEXUS_DB points at it.
+services:
+  nexus:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"          # bind to localhost; put a TLS reverse proxy in front for remote access
+    environment:
+      NEXUS_DATABASE_URL: ${NEXUS_DATABASE_URL:-sqlite:////srv/nexus/data/nexus.db}
+      NEXUS_SECRET: ${NEXUS_SECRET:?set NEXUS_SECRET in .env - generate with: openssl rand -hex 32}
+      NEXUS_ADMIN_IPS: ${NEXUS_ADMIN_IPS:-}
+    volumes:
+      - nexus-data:/srv/nexus/data
+    restart: unless-stopped
+    read_only: true                     # root filesystem read-only; only /srv/nexus/data + /tmp are writable
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL                             # the engine needs no capabilities at all
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_started
+        required: false
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]              # start only with: docker compose --profile postgres up
+    environment:
+      POSTGRES_USER: ${PGUSER:-nexus}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?set PGPASSWORD in .env when using the postgres profile}
+      POSTGRES_DB: ${PGDATABASE:-nexus}
+    volumes:
+      - nexus-pg:/var/lib/postgresql/data
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  nexus-data:
+  nexus-pg:
