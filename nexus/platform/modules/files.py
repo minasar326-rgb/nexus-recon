@@ -233,8 +233,8 @@ def parse_login_defs(text: str) -> dict:
     for l in text.splitlines():
         l = l.split("#", 1)[0].strip()
         if l:
-            k, _, v = l.partition(None)
-            out[k] = v.strip()
+            parts = l.split(None, 1)
+            out[parts[0]] = parts[1].strip() if len(parts) > 1 else ""
     return out
 
 
