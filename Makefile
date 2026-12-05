@@ -15,7 +15,7 @@ cov:            ## run tests with a coverage report
 	python -m pytest -q --cov=nexus --cov-report=term-missing
 
 run:            ## run the API + dashboard locally (SQLite)
-	python -m nexus serve --yes
+	python -m nexus serve --port 8000
 
 docker:         ## build the image
 	docker build -t nexus-recon .
