@@ -26,12 +26,21 @@
 | Safety | Scope gate on every target, every resolved address and every HTTP redirect. Public addresses need `--allow-public`. Link-local (cloud metadata) never scanned. No root. Active checks are opt-in. |
 | Honesty | Port-number guesses are labelled `confidence=low`; version-based findings are `verification=inferred`, directly observed facts are `observed`. Untestable TLS protocols are reported as `untestable`, not as "not supported". |
 
-## Known exposure: committed secret and database
+## Past exposure (purged)
 
-Before commit "Platform" (see git log), `.nexus_secret` and `nexus.db` were committed to this repository and remain in git history. History was deliberately not rewritten. **Treat that secret as compromised:**
-1. Delete `.nexus_secret` on every deployment (a fresh one is generated) or set a new `NEXUS_SECRET` (40+ random chars). This invalidates all tokens, API keys' signatures and report signatures.
-2. Delete any `nexus.db` that came from this repo and create users again.
-Both files are now untracked and gitignored.
+Earlier commits once contained a `.nexus_secret` and a `nexus.db`. They were removed from the entire git history (rewritten with git-filter-repo) and both files are gitignored. A secret is never shipped: a fresh one is generated at first run (`.nexus_secret`, mode 0600) or taken from `NEXUS_SECRET`.
+
+Because the old repo was public, treat the old secret as compromised anyway. If you ever cloned or deployed the pre-purge version:
+1. Delete `.nexus_secret` and any `nexus.db` that came from it, then create users again.
+2. Re-clone instead of pulling (history was rewritten, old clones still contain the old files).
+
+## Quick start
+
+```bash
+git clone https://github.com/minasar326-rgb/nexus-recon && cd nexus-recon
+./run.sh          # venv + install + doctor + bench
+./run.sh serve    # same, then start the dashboard on :8000
+```
 
 ## Install
 
